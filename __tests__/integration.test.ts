@@ -1,4 +1,4 @@
-import { generateCode } from '../src/generate';
+import { generateCode } from '../src';
 import { parseSQL } from '../src/sql-parser';
 
 describe('Integration', () => {

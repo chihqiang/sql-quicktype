@@ -12,7 +12,7 @@ import {
   LANGUAGE_EXTENSIONS,
   LANGUAGES_REQUIRING_NAMESPACE,
   DEFAULT_NAMESPACE,
-} from '../constants';
+} from '../types';
 
 export type { Language, Mode };
 
@@ -31,7 +31,7 @@ export function addCommonGenerateOptions(command: Command) {
     .option('-o, --output <dir>', 'Output directory', './output')
     .option(
       '-l, --language <lang>',
-      'Target language (gorm, typescript, xorm)',
+      'Target language (go, gorm, typescript, xorm)',
       'typescript'
     )
     .option(

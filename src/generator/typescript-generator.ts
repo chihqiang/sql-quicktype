@@ -1,4 +1,4 @@
-import { ColumnSchema, DatabaseSchema, SQLType, TableSchema } from '../schema';
+import { ColumnSchema, DatabaseSchema, SQLType, TableSchema } from '../types';
 import { BaseGenerator, Options } from './base';
 
 /**
@@ -62,7 +62,7 @@ export class TypeScriptGenerator extends BaseGenerator {
    */
   generateColumn(column: ColumnSchema): string {
     const fieldName = this.formatFieldName(column.name);
-    const typeName = this.mapSQLType(column.type, column.name);
+    const typeName = this.mapSQLType(column.type);
     const optional = column.nullable ? '?' : '';
 
     let result = `\t${fieldName}${optional}: ${typeName}`;
@@ -77,7 +77,7 @@ export class TypeScriptGenerator extends BaseGenerator {
   /**
    * Map SQL type to TypeScript type
    */
-  mapSQLType(type: SQLType, columnName?: string): string {
+  mapSQLType(type: SQLType): string {
     switch (type.kind) {
       case 'int':
       case 'bigint':
@@ -97,12 +97,7 @@ export class TypeScriptGenerator extends BaseGenerator {
         return 'unknown';
       case 'enum':
         if (type.values && type.values.length > 0) {
-          const enumValues = type.values.map((v) => `'${v}'`).join(' | ');
-          if (columnName) {
-            const fieldName = this.formatFieldName(columnName);
-            return `${fieldName}: ${enumValues}`;
-          }
-          return enumValues;
+          return type.values.map((v) => `'${v}'`).join(' | ');
         }
         return 'string';
       default:

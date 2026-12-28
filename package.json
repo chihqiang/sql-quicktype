@@ -1,6 +1,6 @@
 {
   "name": "sql-quicktype",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "A tool to generate TypeScript, Go, GORM, and XORM types from SQL DDL statements",
   "scripts": {
     "build": "vite build && vite build --mode cli && vite build --mode iife",
@@ -59,7 +59,7 @@
   "unpkg": "https://unpkg.com/sql-quicktype@latest/dist/index.global.js",
   "sideEffects": false,
   "engines": {
-    "node": ">=14.0.0"
+    "node": ">=20.0.0"
   },
   "publishConfig": {
     "access": "public"

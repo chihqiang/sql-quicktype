@@ -21,7 +21,7 @@ export type {
   DateTimeType,
   JsonType,
   EnumType,
-} from './schema';
+} from './types';
 
 // SQL parser tools and types
 export {
@@ -54,5 +54,37 @@ export type {
   GenerateOptions,
 } from './cli/output';
 
-export { generateCode } from './generate';
+import { parseSQL } from './sql-parser';
+import { GeneratorFactory } from './generator';
+import type { Options } from './generator';
+
+export function generateCode(
+  sql: string,
+  options: {
+    language: 'go' | 'typescript' | 'gorm' | 'xorm';
+    namespace?: string;
+    dialect?: string;
+    dbName?: string;
+    tinyint1AsInt?: boolean;
+  }
+) {
+  const dbSchema = parseSQL(sql, {
+    dialect: options.dialect || 'mysql',
+    dbName: options.dbName || 'my_database',
+    tinyint1AsBool: !options.tinyint1AsInt,
+  });
+
+  const generatorOptions: Options = {
+    language: options.language,
+    namespace: options.namespace,
+    generateComments: true,
+  };
+
+  const generator = GeneratorFactory.createGenerator(
+    options.language,
+    generatorOptions
+  );
+
+  return generator.generateDatabase(dbSchema);
+}
 

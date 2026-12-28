@@ -385,7 +385,7 @@ line2 "quoted"'
 
       const tsGenerator = GeneratorFactory.createGenerator('typescript');
       const tsCode = tsGenerator.generateDatabase(enumSchema);
-      expect(tsCode).toContain("status?: status: 'draft' | 'published' | 'archived'");
+      expect(tsCode).toContain("status?: 'draft' | 'published' | 'archived'");
 
       const gormGenerator = GeneratorFactory.createGenerator('gorm');
       const gormCode = gormGenerator.generateDatabase(enumSchema);

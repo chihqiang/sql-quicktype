@@ -1,5 +1,5 @@
-import { ColumnSchema, DatabaseSchema, SQLType, TableSchema } from '../schema';
-import type { Language } from '../constants';
+import { ColumnSchema, DatabaseSchema, SQLType, TableSchema } from '../types';
+import type { Language } from '../types';
 
 /**
  * Generator options
