@@ -1,384 +1,416 @@
 # sql-quicktype
 
-将原始 SQL DDL 转换为结构化、类型化的数据库 Schema 中间表示（IR），可直接在代码中使用和分析。
+[![npm version](https://img.shields.io/npm/v/sql-quicktype.svg)](https://www.npmjs.com/package/sql-quicktype)
+[![npm downloads](https://img.shields.io/npm/dm/sql-quicktype.svg)](https://www.npmjs.com/package/sql-quicktype)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+将原始 SQL DDL 转换为结构化、类型化的数据库 Schema 中间表示（IR），并基于 IR 生成 TypeScript、Go、GORM、XORM 类型定义。
+
+## 目录
+
+- [功能特性](#功能特性)
+- [环境要求](#环境要求)
+- [安装](#安装)
+- [快速开始](#快速开始)
+- [CLI 使用](#cli-使用)
+- [编程 API](#编程-api)
+- [数据库 Schema IR](#数据库-schema-ir)
+- [SQL 类型映射](#sql-类型映射)
+- [生成示例](#生成示例)
+- [浏览器演示](#浏览器演示)
+- [开发](#开发)
+- [贡献](#贡献)
+- [许可证](#许可证)
 
 ## 功能特性
 
-- **SQL 解析器**：支持解析 MySQL、PostgreSQL、SQLite、SQL Server 等多种数据库方言的 DDL 语句
-- **多语言代码生成**：支持生成 TypeScript、Go、GORM、XORM 等多种语言的类型定义
-- **灵活的数据源**：支持从 SQL 字符串、文件或数据库连接生成代码
-- **类型安全**：生成的代码包含完整的类型信息，提高代码安全性
-- **注释保留**：自动保留表和列的注释信息
-- **CLI 工具**：提供命令行工具，方便快速生成代码
-- **自定义类型解析器**：支持注入自定义的类型解析器，灵活处理特殊的 SQL 类型
-- **类型属性支持**：支持整数类型的显示宽度、浮点数类型的精度和小数位数
-- **同步 API**：生成器采用同步设计，无异步开销，调用简单直接
-- **并发查询**：数据库模式支持 `Promise.allSettled` 并发查询，大幅提升多表生成性能
-- **自动命名空间**：Go/GORM/XORM 语言自动使用默认命名空间 `models`
-- **GORM 表名映射**：自动生成 `TableName()`，避免 GORM 复数化导致表名不匹配
+- **SQL 解析器**：支持 MySQL、PostgreSQL、SQLite、SQL Server 等方言的 `CREATE TABLE` DDL 语句
+- **多语言代码生成**：支持 TypeScript、Go、GORM、XORM 类型定义
+- **结构化 IR**：解析结果为 `DatabaseSchema`，包含表、列、主键、索引、外键、注释和类型元数据
+- **注释保留**：保留表和列的注释，并写入生成代码
+- **类型属性**：保留整型显示宽度、浮点数精度与小数位数、无符号标记、枚举值等信息
+- **默认值处理**：支持常量、字符串默认值及 `CURRENT_TIMESTAMP` 等 SQL 表达式
+- **自定义类型解析器**：通过 `TypeResolver` 扩展或覆盖默认的 SQL 类型映射
+- **严格模式**：`strictMode` 开启后，遇到未识别的类型会抛出错误（默认回退为 `text`）
+- **同步生成 API**：`parseSQL`、`generateCode` 和生成器均为同步调用
+- **CLI 工具**：
+  - `sql` 命令：从 SQL 字符串生成代码，支持单文件（`single`）或每表一文件（`multi`）
+  - `db` 命令：连接 MySQL，读取 `SHOW CREATE TABLE`，并发解析并生成每个表的代码
+- **默认命名空间**：CLI 为 Go/GORM/XORM 自动使用默认包名 `models`
+- **GORM 表名映射**：为每个模型生成 `TableName()`，避免 GORM 自动复数化导致表名不匹配
+- **浏览器端可用**：提供 IIFE 全局构建产物，可直接在页面中解析和生成代码
+
+## 环境要求
+
+- Node.js >= 20
+- npm、pnpm 或 yarn
 
 ## 安装
+
+作为依赖安装：
 
 ```bash
 npm install sql-quicktype
 ```
 
-## 使用方法
-
-### CLI 使用
-
-#### 从 SQL 字符串生成代码
+全局安装 CLI：
 
 ```bash
-# 生成 GORM 代码（默认）
-sql-quicktype sql -s "CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR(255));"
+npm install -g sql-quicktype
+sql-quicktype --help
+```
 
-# 生成 TypeScript 代码
-sql-quicktype sql -s "CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR(255));" -l typescript -o ./output
+或者直接通过 `npx` 使用：
+
+```bash
+npx sql-quicktype --help
+```
+
+## 快速开始
+
+```bash
+npx sql-quicktype sql \
+  -s "CREATE TABLE users (id INT PRIMARY KEY NOT NULL, name VARCHAR(255) NOT NULL);" \
+  -l typescript \
+  -o ./output
+```
+
+默认生成 `./output/models.ts`：
+
+```typescript
+// Database: my_database
+// Dialect: mysql
+
+// users table structure
+export interface Users {
+  id: number
+  name: string
+}
+```
+
+## CLI 使用
+
+### sql 命令
+
+从 SQL 字符串解析并生成代码。
+
+```bash
+# 生成 TypeScript 代码（默认语言为 typescript）
+sql-quicktype sql -s "CREATE TABLE users (id INT PRIMARY KEY NOT NULL, name VARCHAR(255) NOT NULL);" -o ./output
+
+# 生成 GORM 代码
+sql-quicktype sql -s "CREATE TABLE users (id INT PRIMARY KEY NOT NULL, name VARCHAR(255) NOT NULL);" -l gorm -o ./output
 
 # 生成 XORM 代码
-sql-quicktype sql -s "CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR(255));" -l xorm -o ./output
+sql-quicktype sql -s "CREATE TABLE users (id INT PRIMARY KEY NOT NULL, name VARCHAR(255) NOT NULL);" -l xorm -o ./output
 
 # 生成 Go 代码
-sql-quicktype sql -s "CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR(255));" -l go -o ./output
+sql-quicktype sql -s "CREATE TABLE users (id INT PRIMARY KEY NOT NULL, name VARCHAR(255) NOT NULL);" -l go -o ./output
+
+# 每个表生成单独的文件
+sql-quicktype sql -s "CREATE TABLE users (id INT PRIMARY KEY NOT NULL); CREATE TABLE posts (id INT PRIMARY KEY NOT NULL);" -l typescript -m multi -o ./output
 ```
 
-#### 从数据库连接生成代码
+选项：
+
+| 选项 | 简写 | 说明 | 默认值 |
+|------|------|------|--------|
+| `--sql` | `-s` | SQL 字符串（必需） | - |
+| `--output` | `-o` | 输出目录（不存在时自动创建） | `./output` |
+| `--language` | `-l` | 目标语言（`go` / `gorm` / `typescript` / `xorm`） | `typescript` |
+| `--mode` | `-m` | 输出模式（`single` / `multi`） | `single` |
+| `--namespace` | `-n` | 命名空间/包名（Go/GORM/XORM 默认 `models`，TypeScript 忽略） | - |
+| `--dialect` | `-x` | SQL 方言（`mysql` / `postgres` / `sqlite` / `sqlserver`） | `mysql` |
+| `--db-name` | - | 写入生成代码头部的数据库名称 | `my_database` |
+| `--tinyint1-as-int` | - | 将 `tinyint(1)` 映射为整数而非布尔值 | `false` |
+
+输出文件名规则：
+
+- `single` 模式：所有表输出到单个文件，TypeScript 为 `models.ts`，Go/GORM/XORM 为 `models.go`
+- `multi` 模式：每个表一个文件，文件名为表名小写加扩展名，例如 `users.ts`、`posts.go`
+
+### db 命令
+
+连接 MySQL 数据库，读取每个表的 `SHOW CREATE TABLE` 并生成代码。每个表始终生成单独的文件（等价于 `multi` 模式）。
 
 ```bash
-# 从MySQL数据库生成代码（每个表生成单独的文件）
-sql-quicktype db -h localhost -P 3306 -u user -p password -d dbname -l typescript -o ./output
+sql-quicktype db \
+  -h localhost -P 3306 -u root -p password \
+  -d app_db -l gorm -o ./models --db-name app_db
 ```
 
-#### 高级选项
+连接选项：
 
-```bash
-# 指定数据库方言
-sql-quicktype sql -s "CREATE TABLE users (id INT PRIMARY KEY);" -x postgres
+| 选项 | 简写 | 说明 | 默认值 |
+|------|------|------|--------|
+| `--host` | `-h` | MySQL 主机 | `127.0.0.1` |
+| `--port` | `-P` | MySQL 端口 | `3306` |
+| `--user` | `-u` | MySQL 用户名 | `root` |
+| `--password` | `-p` | MySQL 密码 | 空字符串 |
+| `--database` | `-d` | MySQL 数据库名 | `test` |
 
-# 指定命名空间/包名
-sql-quicktype sql -s "CREATE TABLE users (id INT PRIMARY KEY);" -n models
+`db` 命令同样支持通用生成选项：`--output`、`--language`、`--namespace`、`--dialect`、`--db-name`、`--tinyint1-as-int`。
 
-# 为每个表生成单独的文件（仅 sql 命令支持）
-sql-quicktype sql -s "CREATE TABLE users (id INT PRIMARY KEY);" -m multi -o ./output
+说明：
 
-# 指定数据库名称
-sql-quicktype sql -s "CREATE TABLE users (id INT PRIMARY KEY);" --db-name my_database
-```
+- 当前仅支持 MySQL 连接；表结构通过 MySQL 的 `SHOW CREATE TABLE` 读取。
+- 多表并行处理，单个表失败不会中断其他表，最后输出成功/失败统计并关闭连接。
+- `--db-name` 用于生成代码中的数据库名称，默认 `my_database`，与 `-d/--database` 的数据库连接名相互独立。
 
-### 编程 API 使用
+### 支持的方言
 
-#### 基本用法
+`parseSQL` 的 `dialect` 选项和 CLI 的 `--dialect` 支持：
 
-```typescript
-import { parseSQL, GeneratorFactory } from 'sql-quicktype';
+| 传入值 | 说明 |
+|--------|------|
+| `mysql` | MySQL（默认） |
+| `postgres` / `postgresql` | PostgreSQL |
+| `sqlite` | SQLite |
+| `sqlserver` / `mssql` / `transactsql` | SQL Server |
 
-// 解析 SQL
-const sql = `
-  CREATE TABLE users (
-    id INT PRIMARY KEY AUTO_INCREMENT,
-    name VARCHAR(255) NOT NULL,
-    email VARCHAR(255) UNIQUE,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-  ) COMMENT '用户表';
-`;
+## 编程 API
 
-const dbSchema = parseSQL(sql, { dialect: 'mysql', dbName: 'my_database' });
+### generateCode
 
-// 生成 TypeScript 代码
-const generator = GeneratorFactory.createGenerator('typescript');
-const code = generator.generateDatabase(dbSchema);
-console.log(code);
-```
-
-#### 生成不同语言的代码
-
-```typescript
-// TypeScript
-const tsGenerator = GeneratorFactory.createGenerator('typescript');
-const tsCode = tsGenerator.generateDatabase(dbSchema);
-
-// Go
-const goGenerator = GeneratorFactory.createGenerator('go');
-const goCode = goGenerator.generateDatabase(dbSchema);
-
-// GORM
-const gormGenerator = GeneratorFactory.createGenerator('gorm');
-const gormCode = gormGenerator.generateDatabase(dbSchema);
-
-// XORM
-const xormGenerator = GeneratorFactory.createGenerator('xorm');
-const xormCode = xormGenerator.generateDatabase(dbSchema);
-```
-
-#### 生成单个表的代码
-
-```typescript
-const generator = GeneratorFactory.createGenerator('typescript');
-const tableCode = generator.generateTable(dbSchema.tables[0]);
-console.log(tableCode);
-```
-
-#### 使用自定义选项
-
-```typescript
-const generator = GeneratorFactory.createGenerator('gorm', {
-  language: 'gorm',
-  namespace: 'models',
-  generateComments: true
-});
-
-const code = generator.generateDatabase(dbSchema);
-```
-
-#### 使用自定义类型解析器
-
-```typescript
-import { parseSQL, TypeResolver } from 'sql-quicktype';
-
-// 定义自定义类型解析器
-class CustomTypeResolver implements TypeResolver {
-  resolve(def: { dataType: string; length?: number | number[]; scale?: number; }) {
-    const dt = def.dataType.toLowerCase();
-    
-    // 自定义处理 'decimal' 类型
-    if (dt === 'decimal') {
-      return {
-        kind: 'decimal' as const,
-        precision: 19,
-        scale: 4
-      };
-    }
-    
-    // 对于其他类型，返回 null，让默认解析器处理
-    return null;
-  }
-}
-
-// 解析 SQL，传递自定义类型解析器
-const dbSchema = parseSQL(sql, {
-  dialect: 'mysql',
-  dbName: 'test_db',
-  typeResolvers: [new CustomTypeResolver()]
-});
-```
-
-#### 从文件读取 SQL
-
-```typescript
-import { readSQLFromFile, readSQLFromString } from 'sql-quicktype';
-
-// 从文件读取
-const sqlFromFile = await readSQLFromFile('./schema.sql');
-
-// 从字符串读取
-const sqlFromString = readSQLFromString('CREATE TABLE users (id INT PRIMARY KEY);');
-```
-
-#### 使用 generateCode 函数
+最简单的一站式函数：解析 SQL 并生成完整代码字符串。
 
 ```typescript
 import { generateCode } from 'sql-quicktype';
 
-// 定义 SQL
 const sql = `
   CREATE TABLE users (
-    id INT PRIMARY KEY AUTO_INCREMENT,
+    id INT PRIMARY KEY NOT NULL,
     name VARCHAR(255) NOT NULL,
     email VARCHAR(255) UNIQUE,
+    is_active BOOLEAN DEFAULT TRUE,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-  ) COMMENT '用户表';
+  );
 `;
 
-// 生成 TypeScript 代码
 const tsCode = generateCode(sql, {
   language: 'typescript',
   namespace: 'models',
   dialect: 'mysql',
-  dbName: 'my_database'
+  dbName: 'my_database',
 });
-console.log(tsCode);
 
-// 生成 GORM 代码
 const gormCode = generateCode(sql, {
   language: 'gorm',
   namespace: 'models',
-  dialect: 'mysql',
-  dbName: 'my_database'
 });
-console.log(gormCode);
 ```
 
-## 支持的 SQL 类型
+选项：
 
-### 基本类型
-
-| SQL 类型 | TypeScript | Go | 说明 |
-|---------|-----------|-----|------|
-| INT | number | int | 整数 |
-| BIGINT | number | int64 | 大整数 |
-| FLOAT | number | float32 | 浮点数 |
-| DOUBLE | number | float64 | 双精度浮点数 |
-| DECIMAL | number | float64 | 精确小数 |
-| VARCHAR | string | string | 可变长度字符串 |
-| TEXT | string | string | 文本 |
-| LONGTEXT | string | string | 长文本 |
-| BOOLEAN | boolean | bool | 布尔值 |
-| DATE | Date | string | 日期 |
-| DATETIME | Date | string | 日期时间 |
-| TIMESTAMP | Date | string | 时间戳 |
-| JSON | unknown | string | JSON 数据 |
-| ENUM | string literal union | string | 枚举 |
-
-### 特殊类型
-
-- **BLOB**：映射为 text/string
-- **TIME**：映射为 text/string
-- **YEAR**：映射为 int
-- **TINYINT**：长度为 1 时映射为 boolean，否则为 int
-- **SMALLINT**：映射为 int
-- **MEDIUMINT**：映射为 int
-
-## CLI 选项
-
-### sql 命令选项
-
-从 SQL 字符串生成代码。
-
-| 选项 | 简写 | 说明 | 默认值 |
+| 选项 | 类型 | 说明 | 默认值 |
 |------|------|------|--------|
-| --sql | -s | SQL 字符串（必需） | - |
-| --output | -o | 输出目录 | ./output |
-| --language | -l | 目标语言（go/gorm/typescript/xorm） | gorm |
-| --mode | -m | 输出模式（single/multi） | single |
-| --namespace | -n | 命名空间/包名（go/gorm/xorm 默认：models） | - |
-| --dialect | -x | SQL 方言（mysql/postgres/sqlite/sqlserver） | mysql |
-| --db-name | - | 数据库名称 | my_database |
-| --tinyint1-as-int | - | 将 tinyint(1) 映射为 int 而非 bool | false |
+| `language` | `'go' \| 'typescript' \| 'gorm' \| 'xorm'` | 目标语言（必需） | - |
+| `namespace` | `string` | 命名空间/包名；省略时不输出 `package` 语句 | - |
+| `dialect` | `string` | SQL 方言 | `mysql` |
+| `dbName` | `string` | 数据库名称 | `my_database` |
+| `tinyint1AsInt` | `boolean` | 将 `tinyint(1)` 映射为整数 | `false` |
 
-### db 命令选项
+返回值是同步生成的完整代码字符串，始终包含全部表并保留注释。如需每表一个文件，可使用 CLI 的 `multi` 模式，或使用 `GeneratorFactory` 的 `generateTableFile`。
 
-从数据库连接生成代码（每个表生成单独的文件）。
+### 解析 SQL
 
-| 选项 | 简写 | 说明 | 默认值 |
+```typescript
+import { parseSQL } from 'sql-quicktype';
+
+const dbSchema = parseSQL(sql, {
+  dialect: 'mysql',
+  dbName: 'my_database',
+});
+
+console.log(dbSchema.tables[0].name); // users
+console.log(dbSchema.tables[0].columns[0]);
+```
+
+`parseSQL(sql, options?)` 参数：
+
+| 选项 | 类型 | 说明 | 默认值 |
 |------|------|------|--------|
-| --host | -h | MySQL数据库主机 | 127.0.0.1 |
-| --port | -P | MySQL数据库端口 | 3306 |
-| --user | -u | MySQL数据库用户名 | root |
-| --password | -p | MySQL数据库密码 | 空字符串 |
-| --database | -d | MySQL数据库名称 | test |
-| --output | -o | 输出目录 | ./output |
-| --language | -l | 目标语言（go/gorm/typescript/xorm） | gorm |
-| --namespace | -n | 命名空间/包名（go/gorm/xorm 默认：models） | - |
-| --dialect | -x | SQL 方言（mysql/postgres/sqlite/sqlserver） | mysql |
-| --db-name | - | 数据库名称 | my_database |
-| --tinyint1-as-int | - | 将 tinyint(1) 映射为 int 而非 bool | false |
+| `dialect` | `string` | SQL 方言；传入选项对象时必填 | `mysql` |
+| `dbName` | `string` | 数据库名称，写入 `DatabaseSchema.name` | `db` |
+| `strictMode` | `boolean` | 遇到未识别类型时抛出错误，否则回退为 `text` | `false` |
+| `ignoreComments` | `boolean` | 忽略表和列注释 | `false` |
+| `parseForeignKeys` | `boolean` | 解析表级外键约束 | `true` |
+| `parseIndexes` | `boolean` | 解析唯一约束和索引 | `true` |
+| `tinyint1AsBool` | `boolean` | 将 `tinyint(1)` 映射为布尔值 | `true` |
+| `typeResolvers` | `TypeResolver[]` | 自定义类型解析器数组 | `[]` |
 
-## API 文档
+返回 `DatabaseSchema` 对象；SQL 为空、无法解析或缺少表名时抛出错误。
 
-### parseSQL(sql, options)
+从文件读取 SQL：
 
-将 SQL 字符串解析为数据库 Schema。
+```typescript
+import { readFileSync } from 'node:fs';
+import { parseSQL } from 'sql-quicktype';
 
-**参数：**
+const sql = readFileSync('./schema.sql', 'utf-8');
+const dbSchema = parseSQL(sql, { dialect: 'mysql', dbName: 'my_database' });
+```
 
-- `sql` (string): SQL 字符串
-- `options` (SQLParserOptions): 解析器选项
-  - `dialect` (string): 数据库方言（mysql、postgres、sqlite、sqlserver）
-  - `dbName` (string): 数据库名称
-  - `strictMode` (boolean): 是否启用严格模式（默认：false）
-  - `ignoreComments` (boolean): 是否忽略注释（默认：false）
-  - `parseForeignKeys` (boolean): 是否解析外键约束（默认：true）
-  - `parseIndexes` (boolean): 是否解析索引（默认：true）
-  - `tinyint1AsBool` (boolean): 是否将 tinyint(1) 映射为 boolean（默认：true）
-  - `typeResolvers` (TypeResolver[]): 自定义类型解析器数组
+### 使用生成器
 
-**返回值：**
+```typescript
+import { parseSQL, GeneratorFactory } from 'sql-quicktype';
 
-- `DatabaseSchema`: 数据库 Schema 对象
+const dbSchema = parseSQL(sql, { dialect: 'mysql', dbName: 'my_database' });
 
-### TypeResolver 接口
+// 生成整个数据库的代码
+const generator = GeneratorFactory.createGenerator('typescript');
+const code = generator.generateDatabase(dbSchema);
 
-自定义类型解析器接口，用于扩展默认的类型解析逻辑。
+// 生成单个表的代码（不包含 package/import 头部）
+const tableCode = generator.generateTable(dbSchema.tables[0]);
 
-**方法：**
+// 生成单个表的完整文件（包含 package 和需要的 import）
+const fileContent = generator.generateTableFile(dbSchema.tables[0], 'models');
+```
 
-- `resolve(def)`: 解析 SQL 类型定义为 SQLType
-  - `def` (object): 列定义对象
-    - `dataType` (string): SQL 数据类型
-    - `length` (number | number[]): 长度信息
-    - `scale` (number): 小数位数
-    - `unsigned` (boolean): 是否无符号
-    - `generated` (boolean): 是否为生成列
-  - **返回值** (SQLType | null): 解析后的 SQLType 对象，返回 null 则使用默认解析器
+支持的语言：`typescript`、`go`、`gorm`、`xorm`。
 
-### generateCode(sql, options)
+`GeneratorFactory.createGenerator(language, options)` 选项：
 
-从 SQL 模式生成指定语言的代码。
+| 选项 | 类型 | 说明 | 默认值 |
+|------|------|------|--------|
+| `language` | `Language` | 目标语言 | 创建时传入的 `language` |
+| `generateComments` | `boolean` | 是否在列定义后输出行内注释 | `true` |
+| `namespace` | `string` | 命名空间/包名；Go/GORM/XORM 输出 `package <namespace>` | - |
 
-**参数：**
+生成器实例方法：
 
-- `sql` (string): SQL 模式字符串
-- `options` (object): 生成选项
-  - `language` (string): 目标语言（typescript、go、gorm、xorm）
-  - `namespace` (string): 命名空间/包名（可选）
-  - `dialect` (string): SQL 方言（可选，默认：mysql）
-  - `dbName` (string): 数据库名称（可选，默认：my_database）
-  - `tinyint1AsInt` (boolean): 是否将 tinyint(1) 映射为 int（可选，默认：false）
+- `generateDatabase(database)`：生成整个 `DatabaseSchema` 的代码，Go 系语言会自动补充 `import "time"`
+- `generateTable(table)`：生成单个表的类型定义，不包含 `package` 和 `import`
+- `generateTableFile(table, namespace?)`：生成单个表的完整文件，包含可选的 `package` 和 `import "time"`
+- `generateColumn(column)`：生成单列定义
+- `mapSQLType(type)`：将 `SQLType` 映射为目标语言类型
 
-**返回值：**
+### 自定义类型解析器
 
-- `string`: 生成的代码字符串（同步，无需 await）
+`TypeResolver` 会按数组顺序在默认解析器之前尝试，返回 `null` 时交给下一个/默认解析器处理。
 
-### GeneratorFactory.createGenerator(language, options)
+```typescript
+import { parseSQL } from 'sql-quicktype';
+import type { TypeResolver } from 'sql-quicktype';
 
-创建语言生成器实例。
+class CustomTypeResolver implements TypeResolver {
+  resolve(def: {
+    dataType: string;
+    length?: number | number[];
+    scale?: number;
+    unsigned?: boolean;
+    generated?: boolean;
+  }) {
+    if (def.dataType.toLowerCase() === 'decimal') {
+      return {
+        kind: 'decimal' as const,
+        precision: 19,
+        scale: 4,
+      };
+    }
 
-**参数：**
+    // 返回 null，继续交给默认解析器
+    return null;
+  }
+}
 
-- `language` (string): 目标语言（typescript、go、gorm、xorm）
-- `options` (Options): 生成器选项
-  - `language` (string): 目标语言
-  - `generateComments` (boolean): 是否生成注释
-  - `namespace` (string): 命名空间/包名
+const dbSchema = parseSQL(sql, {
+  dialect: 'mysql',
+  dbName: 'my_database',
+  typeResolvers: [new CustomTypeResolver()],
+});
+```
 
-**返回值：**
+### 直接使用 SQLParser
 
-- `BaseGenerator`: 生成器基类
+`SQLParser` 也作为公共类导出，负责将 `node-sql-parser` 生成的 AST 转换为 `DatabaseSchema`。`parseSQL` 已封装了 SQL 预处理、AST 解析和错误处理，日常使用推荐直接调用 `parseSQL`。
 
-### readSQLFromFile(path)
+## 数据库 Schema IR
 
-从文件读取 SQL 内容。
+`parseSQL` 返回的核心结构：
 
-**参数：**
+```typescript
+interface DatabaseSchema {
+  name: string;
+  dialect: string;
+  tables: TableSchema[];
+  tablesMap?: Record<string, TableSchema>;
+  charset?: string;
+  collation?: string;
+  comment?: string;
+  metadata?: Record<string, unknown>;
+}
 
-- `path` (string): SQL 文件路径
+interface TableSchema {
+  name: string;
+  comment?: string;
+  schema?: string;
+  primaryKeys?: string[];
+  autoIncrement?: boolean;
+  columns: ColumnSchema[];
+  foreignKeys?: TableForeignKey[];
+  indexes?: TableIndex[];
+}
 
-**返回值：**
+interface ColumnSchema {
+  name: string;
+  type: SQLType;
+  nullable: boolean;
+  primaryKey: boolean;
+  unique: boolean;
+  default?: string | null;
+  comment?: string;
+  unsigned?: boolean;
+  generated?: boolean;
+}
+```
 
-- `Promise<string>`: SQL 文件内容
+`SQLType` 是联合类型，`kind` 取值为：`int`、`bigint`、`float`、`decimal`、`varchar`、`text`、`boolean`、`date`、`datetime`、`json`、`enum`。其中：
 
-### readSQLFromString(sql)
+- `int` / `bigint` 可包含 `length`（显示宽度）
+- `float` / `decimal` 可包含 `precision` 和 `scale`
+- `varchar` 可包含 `length`
+- `enum` 包含 `values: string[]`
 
-从字符串读取 SQL 内容。
+## SQL 类型映射
 
-**参数：**
+| SQL 类型 | IR `kind` | TypeScript | Go / GORM / XORM | 说明 |
+|----------|-----------|------------|------------------|------|
+| `INT` / `INTEGER` / `SMALLINT` / `MEDIUMINT` / `YEAR` | `int` | `number` | `int` | 整数 |
+| `TINYINT` | `int` | `number` | `int` | 长度非 1 时 |
+| `TINYINT(1)` | `boolean` | `boolean` | `bool` | 默认按布尔值处理；关闭 `tinyint1AsBool` / 开启 `--tinyint1-as-int` 后按整数处理 |
+| `BIGINT` | `bigint` | `number` | `int64` | 大整数 |
+| `FLOAT` / `DOUBLE` | `float` | `number` | `float64` | 浮点数 |
+| `DECIMAL` | `decimal` | `number` | `float64` | 定点数，精度/小数位保留在 IR 和 GORM/XORM 标签中 |
+| `VARCHAR` | `varchar` | `string` | `string` | 可变长度字符串 |
+| `TEXT` / `LONGTEXT` / `BLOB` / `TIME` | `text` | `string` | `string` | 文本类型 |
+| `BOOLEAN` | `boolean` | `boolean` | `bool` | 布尔值 |
+| `DATE` | `date` | `Date` | `time.Time` | 日期 |
+| `DATETIME` / `TIMESTAMP` | `datetime` | `Date` | `time.Time` | 日期时间 |
+| `JSON` | `json` | `unknown` | `interface{}` | JSON 数据 |
+| `ENUM` | `enum` | `'值1' \| '值2'` | `string` | 类型字面量联合 / 字符串 |
+| 未识别类型 | `text` | `string` | `string` | `strictMode: true` 时抛出错误 |
 
-- `sql` (string): SQL 字符串
+生成规则补充：
 
-**返回值：**
+- **TypeScript**：接口名为表名 PascalCase，字段名为 camelCase，可空列带 `?`；带注释的列会在行尾生成 `// 注释`
+- **Go**：结构体名为 PascalCase，字段名为 PascalCase（如 `id` → `Id`、`created_at` → `CreatedAt`），标签为 `` `json:"列名" db:"列名"` ``
+- **GORM**：在 Go 结构体基础上生成 `gorm:"column:...;type:...;primaryKey;unique;not null;default:...;comment:..." json:"..."` 标签，并为每个表生成 `TableName()` 返回原始表名
+- **XORM**：生成 `xorm:"列名 类型 pk unique notnull default(...) autoincr comment(...)" json:"列名"` 标签
+- 使用 `generateDatabase` 或 `generateTableFile` 时，Go 系语言会在存在 `date` / `datetime` 列时自动引入 `time` 包
+- 表级外键和索引不会直接体现在当前四类类型定义的输出中，但会保留在 IR 的 `foreignKeys` / `indexes` 中
 
-- `string`: 返回原 SQL 字符串（同步，仅做空值校验）
+## 生成示例
 
-## 示例
+### 示例 1：TypeScript
 
-### 示例 1：生成 TypeScript 接口
-
-输入 SQL：
+输入：
 
 ```sql
 CREATE TABLE users (
-  id INT PRIMARY KEY AUTO_INCREMENT,
+  id INT PRIMARY KEY NOT NULL,
   name VARCHAR(255) NOT NULL COMMENT '用户名',
   email VARCHAR(255) UNIQUE COMMENT '用户邮箱',
   age INT COMMENT '用户年龄',
@@ -387,72 +419,155 @@ CREATE TABLE users (
 ) COMMENT '用户表';
 ```
 
-输出 TypeScript：
+`generateCode(sql, { language: 'typescript', dbName: 'my_database' })` 输出：
 
 ```typescript
 // Database: my_database
 // Dialect: mysql
 
-// users 表结构
+// users table structure
 export interface Users {
-  id?: number
+  id: number
   name: string; // 用户名
-  email: string; // 用户邮箱
+  email?: string; // 用户邮箱
   age?: number; // 用户年龄
   isActive?: boolean; // 是否激活
   createdAt?: Date; // 创建时间
 }
 ```
 
-### 示例 2：生成 GORM 模型
+### 示例 2：GORM
 
-输入 SQL：
+输入：
 
 ```sql
 CREATE TABLE users (
-  id INT PRIMARY KEY AUTO_INCREMENT,
+  id INT PRIMARY KEY NOT NULL,
   name VARCHAR(255) NOT NULL,
   email VARCHAR(255) UNIQUE
 );
 ```
 
-输出 GORM：
+`generateCode(sql, { language: 'gorm', namespace: 'models' })` 输出：
 
 ```go
+// Database: my_database
+// Dialect: mysql
+
 package models
 
+// users table structure
 type Users struct {
-  ID    int    `gorm:"column:id;primaryKey;autoIncrement"`
-  Name  string `gorm:"column:name;not null"`
-  Email string `gorm:"column:email;unique"`
+  Id int `gorm:"column:id;type:int;primaryKey;not null" json:"id"`
+  Name string `gorm:"column:name;type:varchar(255);not null" json:"name"`
+  Email string `gorm:"column:email;type:varchar(255);unique" json:"email"`
+}
+
+func (Users) TableName() string {
+  return "users"
 }
 ```
 
-### 示例 3：生成 XORM 模型
+### 示例 3：XORM
 
-输入 SQL：
-
-```sql
-CREATE TABLE users (
-  id INT PRIMARY KEY AUTO_INCREMENT,
-  name VARCHAR(255) NOT NULL
-);
-```
-
-输出 XORM：
+输入同上，`generateCode(sql, { language: 'xorm', namespace: 'models' })` 输出：
 
 ```go
+// Database: my_database
+// Dialect: mysql
+
 package models
 
+// users table structure
 type Users struct {
-  ID   int    `xorm:"'id' pk autoincr"`
-  Name string `xorm:"'name' notnull"`
+  Id int `xorm:"id int pk notnull" json:"id"`
+  Name string `xorm:"name varchar(255) notnull" json:"name"`
+  Email string `xorm:"email varchar(255) unique" json:"email"`
 }
+```
+
+### 示例 4：Go
+
+输入同上，`generateCode(sql, { language: 'go', namespace: 'models' })` 输出：
+
+```go
+// Database: my_database
+// Dialect: mysql
+
+package models
+
+// users table structure
+type Users struct {
+  Id int `json:"id" db:"id"`
+  Name string `json:"name" db:"name"`
+  Email string `json:"email" db:"email"`
+}
+```
+
+## 浏览器演示
+
+仓库根目录提供了基于浏览器界面的演示页面 `index.html`，支持解析 SQL 并生成 TypeScript、GORM、Go、XORM 代码：
+
+```bash
+npm install
+npm run build
+# 然后打开 index.html（或通过任意静态服务器访问）
+```
+
+页面使用构建产物 `dist/index.global.js`，全局对象为 `sqlQuicktype`。发布到 npm 后也可通过 CDN 引入：
+
+```html
+<script src="https://cdn.jsdelivr.net/npm/sql-quicktype@latest/dist/index.global.js"></script>
+<script>
+  const code = sqlQuicktype.generateCode(sql, { language: 'typescript' });
+</script>
+```
+
+## 开发
+
+```bash
+# 安装依赖
+npm install
+
+# 运行测试（Vitest）
+npm test
+npm run test:watch
+npm run test:coverage
+
+# 类型检查
+npm run typecheck
+
+# 格式化
+npm run format
+npm run format:check
+
+# 构建：库（CJS/ESM/d.ts）、CLI 和浏览器 IIFE 产物
+npm run build
+```
+
+构建产物位于 `dist/`：
+
+- `dist/index.js` / `dist/index.mjs` / `dist/index.d.ts`：Node 库入口
+- `dist/cli.js`：CLI 可执行文件
+- `dist/index.global.js`：浏览器全局脚本（`sqlQuicktype`）
+
+项目结构：
+
+```text
+src/
+├── cli.ts                # CLI 入口
+├── cli/                  # sql / db 命令与文件输出
+├── sql-parser.ts         # SQL → DatabaseSchema
+├── types.ts              # IR 类型定义、语言/模式常量
+├── generator/            # TypeScript / Go / GORM / XORM 生成器
+└── index.ts              # 库导出入口与 generateCode 便捷函数
+__tests__/                # 单元测试与集成测试
+index.html                # 浏览器演示页面
 ```
 
 ## 贡献
 
-欢迎提交 [Issue](https://github.com/chihqiang/sql-quicktype/issues) 和 [Pull Request](https://github.com/chihqiang/sql-quicktype/pulls)！
+欢迎提交 [Issue](https://github.com/chihqiang/sql-quicktype/issues) 和 [Pull Request](https://github.com/chihqiang/sql-quicktype/pulls)。提交前请确保 `npm run format:check`、`npm run typecheck` 和 `npm test` 通过。
 
 ## 许可证
 

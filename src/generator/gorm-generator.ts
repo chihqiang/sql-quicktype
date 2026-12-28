@@ -1,4 +1,4 @@
-import { DatabaseSchema, TableSchema, ColumnSchema, SQLType } from '../schema';
+import { DatabaseSchema, TableSchema, ColumnSchema, SQLType } from '../types';
 import { BaseGenerator, Options } from './base';
 
 /**
