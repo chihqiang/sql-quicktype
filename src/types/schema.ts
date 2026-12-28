@@ -1,18 +1,4 @@
-export const LANGUAGES = ['go', 'typescript', 'gorm', 'xorm'] as const;
-export type Language = typeof LANGUAGES[number];
-
-export const MODES = ['single', 'multi'] as const;
-export type Mode = typeof MODES[number];
-
-export const LANGUAGE_EXTENSIONS: Record<Language, string> = {
-  typescript: '.ts',
-  go: '.go',
-  gorm: '.go',
-  xorm: '.go',
-};
-
-export const LANGUAGES_REQUIRING_NAMESPACE: Language[] = ['go', 'gorm', 'xorm'];
-export const DEFAULT_NAMESPACE = 'models';
+import type { SQLType } from './sql-type';
 
 /**
  * Abstract representation of a database (Database AST / IR)
@@ -134,6 +120,9 @@ export interface ColumnSchema {
   /** Default value expression (preserved as SQL string) */
   default?: string | null;
 
+  /** Whether default is a SQL expression rather than a literal value */
+  defaultExpression?: boolean;
+
   /** Column comment */
   comment?: string;
 
@@ -142,6 +131,9 @@ export interface ColumnSchema {
 
   /** Whether this is a generated column */
   generated?: boolean;
+
+  /** Whether this column is AUTO_INCREMENT */
+  autoIncrement?: boolean;
 }
 
 /**
@@ -159,114 +151,4 @@ export interface TableIndex {
 
   /** Index type: BTREE / HASH / FULLTEXT / GIN, etc. */
   type?: string;
-}
-
-/**
- * SQL type union
- */
-export type SQLType =
-  | IntType
-  | BigIntType
-  | FloatType
-  | DecimalType
-  | VarcharType
-  | TextType
-  | BooleanType
-  | DateType
-  | DateTimeType
-  | JsonType
-  | EnumType;
-
-/**
- * Cross-dialect SQL type abstraction layer
- * This is the most critical layer of the IR: type system mapping
- */
-
-/**
- * Integer type
- */
-export interface IntType {
-  kind: 'int';
-  /** Display width (e.g., INT(10)) */
-  length?: number;
-}
-
-/**
- * Big integer type
- */
-export interface BigIntType {
-  kind: 'bigint';
-  /** Display width (e.g., BIGINT(20)) */
-  length?: number;
-}
-
-/**
- * Float type
- */
-export interface FloatType {
-  kind: 'float';
-  /** Precision (e.g., 10 in FLOAT(10,2)) */
-  precision?: number;
-  /** Scale (e.g., 2 in FLOAT(10,2)) */
-  scale?: number;
-}
-
-/**
- * Decimal type
- */
-export interface DecimalType {
-  kind: 'decimal';
-  precision?: number;
-  scale?: number;
-}
-
-/**
- * Variable-length string type
- */
-export interface VarcharType {
-  kind: 'varchar';
-  length?: number;
-}
-
-/**
- * Text type
- */
-export interface TextType {
-  kind: 'text';
-}
-
-/**
- * Boolean type
- */
-export interface BooleanType {
-  kind: 'boolean';
-}
-
-/**
- * Date type
- */
-export interface DateType {
-  kind: 'date';
-}
-
-/**
- * Datetime type
- */
-export interface DateTimeType {
-  kind: 'datetime';
-}
-
-/**
- * JSON type
- */
-export interface JsonType {
-  kind: 'json';
-}
-
-/**
- * Enum type
- */
-export interface EnumType {
-  kind: 'enum';
-  values: string[];
 }

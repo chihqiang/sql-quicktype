@@ -14,6 +14,7 @@ export type {
   BigIntType,
   FloatType,
   DecimalType,
+  CharType,
   VarcharType,
   TextType,
   BooleanType,
@@ -21,6 +22,8 @@ export type {
   DateTimeType,
   JsonType,
   EnumType,
+  UuidType,
+  ArrayType,
 } from './types';
 
 // SQL parser tools and types
@@ -29,14 +32,21 @@ export {
   parseSQL,
   /** SQL parser class with multi-step parsing and custom rules */
   SQLParser,
-} from './sql-parser';
+} from './parser';
 
 export type {
   /** Optional SQL parser configuration */
   SQLParserOptions,
   /** Custom type resolver interface for extending SQL type mapping */
   TypeResolver,
-} from './sql-parser';
+  /** Parser adapter interface for plugging alternative SQL parsers */
+  DialectParserAdapter,
+  /** Normalized table structure produced by a parser adapter */
+  ParsedTable,
+  ParsedColumn,
+  ParsedForeignKey,
+  ParsedIndex,
+} from './parser';
 
 // Language generator tools and types
 export {
@@ -54,7 +64,7 @@ export type {
   GenerateOptions,
 } from './cli/output';
 
-import { parseSQL } from './sql-parser';
+import { parseSQL } from './parser';
 import { GeneratorFactory } from './generator';
 import type { Options } from './generator';
 
@@ -87,4 +97,3 @@ export function generateCode(
 
   return generator.generateDatabase(dbSchema);
 }
-

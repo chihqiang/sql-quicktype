@@ -1,7 +1,7 @@
 import { Command } from 'commander';
-import { parseSQL } from '../sql-parser';
+import { parseSQL } from '../parser';
 import { GeneratorFactory } from '../generator';
-import type { Options } from '../generator';
+import type { BaseGenerator, Options } from '../generator';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -26,8 +26,16 @@ export interface GenerateOptions {
   tinyint1AsInt?: boolean;
 }
 
-export function addCommonGenerateOptions(command: Command) {
-  return command
+export function addCommonGenerateOptions(
+  command: Command,
+  settings: { dbNameDefault?: string | null } = {}
+) {
+  const dbNameDefault =
+    settings.dbNameDefault === undefined
+      ? 'my_database'
+      : settings.dbNameDefault;
+
+  command
     .option('-o, --output <dir>', 'Output directory', './output')
     .option(
       '-l, --language <lang>',
@@ -42,48 +50,47 @@ export function addCommonGenerateOptions(command: Command) {
       '-x, --dialect <dialect>',
       'SQL dialect (mysql, postgres, sqlite, sqlserver)',
       'mysql'
-    )
-    .option('--db-name <name>', 'Database name', 'my_database')
-    .option(
-      '--tinyint1-as-int',
-      'Map tinyint(1) columns to int instead of bool',
-      false
     );
+
+  if (dbNameDefault === null) {
+    command.option('--db-name <name>', 'Database name');
+  } else {
+    command.option('--db-name <name>', 'Database name', dbNameDefault);
+  }
+
+  return command.option(
+    '--tinyint1-as-int',
+    'Map tinyint(1) columns to int instead of bool',
+    false
+  );
 }
 
-export async function generateCodeToFiles(
-  sql: string,
+export interface GeneratorContext {
+  generator: BaseGenerator;
+  needsNamespace: boolean;
+  namespace?: string;
+  fileExtension: string;
+}
+
+export function createGeneratorContext(
   options: GenerateOptions
-) {
+): GeneratorContext {
   if (!LANGUAGES.includes(options.language)) {
     throw new Error(
       `Invalid language: ${options.language}. Valid options: ${LANGUAGES.join(', ')}`
     );
   }
 
-  if (!MODES.includes(options.mode)) {
-    throw new Error(
-      `Invalid mode: ${options.mode}. Valid options: ${MODES.join(', ')}`
-    );
-  }
-
   const needsNamespace = LANGUAGES_REQUIRING_NAMESPACE.includes(
     options.language
   );
-  if (needsNamespace && !options.namespace) {
-    options.namespace = DEFAULT_NAMESPACE;
-  }
-
-  const dbSchema = parseSQL(sql, {
-    dialect: options.dialect,
-    dbName: options.dbName,
-    tinyint1AsBool: !options.tinyint1AsInt,
-  });
-  console.log(`Parsed ${dbSchema.tables.length} table(s)`);
+  const namespace = needsNamespace
+    ? options.namespace || DEFAULT_NAMESPACE
+    : options.namespace;
 
   const generatorOptions: Options = {
     language: options.language,
-    namespace: options.namespace,
+    namespace,
     generateComments: true,
   };
 
@@ -92,31 +99,62 @@ export async function generateCodeToFiles(
     generatorOptions
   );
 
-  const outputDir = path.resolve(options.output);
-  if (!fs.existsSync(outputDir)) {
-    fs.mkdirSync(outputDir, { recursive: true });
+  return {
+    generator,
+    needsNamespace,
+    namespace,
+    fileExtension: LANGUAGE_EXTENSIONS[options.language],
+  };
+}
+
+export interface GenerateExecutionOptions {
+  quiet?: boolean;
+  context?: GeneratorContext;
+}
+
+export async function generateCodeToFiles(
+  sql: string,
+  options: GenerateOptions,
+  executionOptions: GenerateExecutionOptions = {}
+) {
+  const log = executionOptions.quiet ? () => {} : console.log;
+  if (!MODES.includes(options.mode)) {
+    throw new Error(
+      `Invalid mode: ${options.mode}. Valid options: ${MODES.join(', ')}`
+    );
   }
 
-  const fileExtension = LANGUAGE_EXTENSIONS[options.language] || '.go';
+  const { generator, needsNamespace, namespace, fileExtension } =
+    executionOptions.context ?? createGeneratorContext(options);
+
+  const dbSchema = parseSQL(sql, {
+    dialect: options.dialect,
+    dbName: options.dbName,
+    tinyint1AsBool: !options.tinyint1AsInt,
+  });
+  log(`Parsed ${dbSchema.tables.length} table(s)`);
+
+  const outputDir = path.resolve(options.output);
+  await fs.promises.mkdir(outputDir, { recursive: true });
 
   if (options.mode === 'single') {
     const content = generator.generateDatabase(dbSchema);
     const outputFile = path.join(outputDir, `models${fileExtension}`);
-    fs.writeFileSync(outputFile, content, 'utf-8');
-    console.log(`Generated: ${outputFile}`);
+    await fs.promises.writeFile(outputFile, content, 'utf-8');
+    log(`Generated: ${outputFile}`);
   } else {
     for (const table of dbSchema.tables) {
       const fileName = `${table.name.toLowerCase()}${fileExtension}`;
       const outputFile = path.join(outputDir, fileName);
       const content = generator.generateTableFile(
         table,
-        needsNamespace ? generatorOptions.namespace : undefined
+        needsNamespace ? namespace : undefined
       );
 
-      fs.writeFileSync(outputFile, content, 'utf-8');
-      console.log(`Generated: ${outputFile}`);
+      await fs.promises.writeFile(outputFile, content, 'utf-8');
+      log(`Generated: ${outputFile}`);
     }
   }
 
-  console.log('Done!');
+  log('Done!');
 }

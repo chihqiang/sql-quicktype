@@ -28,14 +28,14 @@
 - **多语言代码生成**：支持 TypeScript、Go、GORM、XORM 类型定义
 - **结构化 IR**：解析结果为 `DatabaseSchema`，包含表、列、主键、索引、外键、注释和类型元数据
 - **注释保留**：保留表和列的注释，并写入生成代码
-- **类型属性**：保留整型显示宽度、浮点数精度与小数位数、无符号标记、枚举值等信息
+- **类型属性**：保留整型显示宽度、浮点数精度与小数位数、无符号标记、自增标记、枚举值等信息
 - **默认值处理**：支持常量、字符串默认值及 `CURRENT_TIMESTAMP` 等 SQL 表达式
 - **自定义类型解析器**：通过 `TypeResolver` 扩展或覆盖默认的 SQL 类型映射
 - **严格模式**：`strictMode` 开启后，遇到未识别的类型会抛出错误（默认回退为 `text`）
 - **同步生成 API**：`parseSQL`、`generateCode` 和生成器均为同步调用
 - **CLI 工具**：
   - `sql` 命令：从 SQL 字符串生成代码，支持单文件（`single`）或每表一文件（`multi`）
-  - `db` 命令：连接 MySQL，读取 `SHOW CREATE TABLE`，并发解析并生成每个表的代码
+  - `db` 命令：连接 MySQL，读取 `SHOW CREATE TABLE`，基于连接池并发查询并生成每个表的代码
 - **默认命名空间**：CLI 为 Go/GORM/XORM 自动使用默认包名 `models`
 - **GORM 表名映射**：为每个模型生成 `TableName()`，避免 GORM 自动复数化导致表名不匹配
 - **浏览器端可用**：提供 IIFE 全局构建产物，可直接在页面中解析和生成代码
@@ -148,14 +148,15 @@ sql-quicktype db \
 | `--user` | `-u` | MySQL 用户名 | `root` |
 | `--password` | `-p` | MySQL 密码 | 空字符串 |
 | `--database` | `-d` | MySQL 数据库名 | `test` |
+| `--concurrency` | - | 并发查询连接数（正整数） | `5` |
 
 `db` 命令同样支持通用生成选项：`--output`、`--language`、`--namespace`、`--dialect`、`--db-name`、`--tinyint1-as-int`。
 
 说明：
 
 - 当前仅支持 MySQL 连接；表结构通过 MySQL 的 `SHOW CREATE TABLE` 读取。
-- 多表并行处理，单个表失败不会中断其他表，最后输出成功/失败统计并关闭连接。
-- `--db-name` 用于生成代码中的数据库名称，默认 `my_database`，与 `-d/--database` 的数据库连接名相互独立。
+- 多表并行处理，单个表失败不会中断其他表，最后输出成功/失败统计并关闭连接；并发数可通过 `--concurrency` 调整。
+- `--db-name` 用于生成代码中的数据库名称；`db` 命令未指定时默认使用 `-d/--database` 的值（`sql` 命令默认 `my_database`）。
 
 ### 支持的方言
 
@@ -275,7 +276,7 @@ const fileContent = generator.generateTableFile(dbSchema.tables[0], 'models');
 
 | 选项 | 类型 | 说明 | 默认值 |
 |------|------|------|--------|
-| `language` | `Language` | 目标语言 | 创建时传入的 `language` |
+| `language` | `Language` | 目标语言（可选，工厂已通过第一个参数指定） | - |
 | `generateComments` | `boolean` | 是否在列定义后输出行内注释 | `true` |
 | `namespace` | `string` | 命名空间/包名；Go/GORM/XORM 输出 `package <namespace>` | - |
 
@@ -325,7 +326,7 @@ const dbSchema = parseSQL(sql, {
 
 ### 直接使用 SQLParser
 
-`SQLParser` 也作为公共类导出，负责将 `node-sql-parser` 生成的 AST 转换为 `DatabaseSchema`。`parseSQL` 已封装了 SQL 预处理、AST 解析和错误处理，日常使用推荐直接调用 `parseSQL`。
+`SQLParser` 也作为公共类导出，负责将规范化后的表结构转换为 `DatabaseSchema`，并应用解析选项和自定义类型解析器。具体解析器通过 `DialectParserAdapter` 适配层隔离，当前默认使用 `node-sql-parser`；`parseSQL` 已封装了 SQL 预处理、AST 解析和错误处理，日常使用推荐直接调用 `parseSQL`。
 
 ## 数据库 Schema IR
 
@@ -361,44 +362,54 @@ interface ColumnSchema {
   primaryKey: boolean;
   unique: boolean;
   default?: string | null;
+  defaultExpression?: boolean;
   comment?: string;
   unsigned?: boolean;
   generated?: boolean;
+  autoIncrement?: boolean;
 }
 ```
 
-`SQLType` 是联合类型，`kind` 取值为：`int`、`bigint`、`float`、`decimal`、`varchar`、`text`、`boolean`、`date`、`datetime`、`json`、`enum`。其中：
+`SQLType` 是联合类型，`kind` 取值为：`int`、`bigint`、`float`、`decimal`、`char`、`varchar`、`text`、`boolean`、`date`、`datetime`、`json`、`enum`、`uuid`、`array`。其中：
 
 - `int` / `bigint` 可包含 `length`（显示宽度）
 - `float` / `decimal` 可包含 `precision` 和 `scale`
-- `varchar` 可包含 `length`
+- `char` / `varchar` 可包含 `length`
 - `enum` 包含 `values: string[]`
+- `array` 包含 `element: SQLType`（可嵌套）
 
 ## SQL 类型映射
 
 | SQL 类型 | IR `kind` | TypeScript | Go / GORM / XORM | 说明 |
 |----------|-----------|------------|------------------|------|
-| `INT` / `INTEGER` / `SMALLINT` / `MEDIUMINT` / `YEAR` | `int` | `number` | `int` | 整数 |
+| `INT` / `INTEGER` / `SMALLINT` / `MEDIUMINT` / `YEAR` / `SERIAL` / `SMALLSERIAL` | `int` | `number` | `int` | 整数 |
 | `TINYINT` | `int` | `number` | `int` | 长度非 1 时 |
 | `TINYINT(1)` | `boolean` | `boolean` | `bool` | 默认按布尔值处理；关闭 `tinyint1AsBool` / 开启 `--tinyint1-as-int` 后按整数处理 |
-| `BIGINT` | `bigint` | `number` | `int64` | 大整数 |
-| `FLOAT` / `DOUBLE` | `float` | `number` | `float64` | 浮点数 |
-| `DECIMAL` | `decimal` | `number` | `float64` | 定点数，精度/小数位保留在 IR 和 GORM/XORM 标签中 |
-| `VARCHAR` | `varchar` | `string` | `string` | 可变长度字符串 |
-| `TEXT` / `LONGTEXT` / `BLOB` / `TIME` | `text` | `string` | `string` | 文本类型 |
-| `BOOLEAN` | `boolean` | `boolean` | `bool` | 布尔值 |
+| `BIGINT` / `BIGSERIAL` | `bigint` | `number` | `int64` | 大整数 |
+| `FLOAT` / `DOUBLE` / `DOUBLE PRECISION` | `float` | `number` | `float64` | 浮点数 |
+| `DECIMAL` / `NUMERIC` / `MONEY` | `decimal` | `number` | `float64` | 定点数，精度/小数位保留在 IR 和 GORM/XORM 标签中 |
+| `CHAR` / `NCHAR` / `CHARACTER` | `char` | `string` | `string` | 定长字符串，长度保留在 IR 和 GORM/XORM 标签中 |
+| `VARCHAR` / `NVARCHAR` / `CHARACTER VARYING` | `varchar` | `string` | `string` | 可变长度字符串 |
+| `TEXT` / `LONGTEXT` / `TINYTEXT` / `MEDIUMTEXT` / `NTEXT` / `BLOB` / `TINYBLOB` / `MEDIUMBLOB` / `LONGBLOB` / `BYTEA` / `BINARY` / `VARBINARY` / `TIME` / `INTERVAL` / `SET` | `text` | `string` | `string` | 文本/二进制/集合等字符串类型 |
+| `BOOLEAN` / `BOOL` | `boolean` | `boolean` | `bool` | 布尔值 |
+| `BIT` | `boolean` / `int` | `boolean` / `number` | `bool` / `int` | 默认或长度为 1 时按布尔值，其他长度按整数 |
 | `DATE` | `date` | `Date` | `time.Time` | 日期 |
-| `DATETIME` / `TIMESTAMP` | `datetime` | `Date` | `time.Time` | 日期时间 |
-| `JSON` | `json` | `unknown` | `interface{}` | JSON 数据 |
+| `DATETIME` / `TIMESTAMP` / `TIMESTAMPTZ` / `DATETIME2` / `SMALLDATETIME` | `datetime` | `Date` | `time.Time` | 日期时间 |
+| `JSON` / `JSONB` | `json` | `unknown` | `interface{}` | JSON 数据 |
+| `UUID` / `UNIQUEIDENTIFIER` | `uuid` | `string` | `string` | UUID 类型 |
 | `ENUM` | `enum` | `'值1' \| '值2'` | `string` | 类型字面量联合 / 字符串 |
+| `类型[]`（如 `INT[]`、`TEXT[]`） | `array` | `number[]` / `string[]` | `[]int` / `[]string` | 数组类型，元素类型递归映射 |
 | 未识别类型 | `text` | `string` | `string` | `strictMode: true` 时抛出错误 |
 
 生成规则补充：
 
 - **TypeScript**：接口名为表名 PascalCase，字段名为 camelCase，可空列带 `?`；带注释的列会在行尾生成 `// 注释`
 - **Go**：结构体名为 PascalCase，字段名为 PascalCase（如 `id` → `Id`、`created_at` → `CreatedAt`），标签为 `` `json:"列名" db:"列名"` ``
-- **GORM**：在 Go 结构体基础上生成 `gorm:"column:...;type:...;primaryKey;unique;not null;default:...;comment:..." json:"..."` 标签，并为每个表生成 `TableName()` 返回原始表名
-- **XORM**：生成 `xorm:"列名 类型 pk unique notnull default(...) autoincr comment(...)" json:"列名"` 标签
+- 标识符按 `_`、`-`、空格和 camelCase 边界拆分并清理非法字符（如 `user-profiles` → `UserProfiles`、`HTTPStatus` → `HttpStatus` / `httpStatus`）；以数字开头的名称自动加 `_` 前缀；同表归一化后的重名字段会自动追加序号（如 `userId2`），同类名接口/结构体追加序号（如 `UserProfiles2`）
+- **GORM**：在 Go 结构体基础上生成 `gorm:"column:...;type:...;primaryKey;unique;not null;default:...;autoIncrement;comment:..." json:"..."` 标签（`autoIncrement` 由列的自增标记决定，标签值中的 `;` 会替换为 `,` 以免破坏标签结构），并为每个表生成 `TableName()` 返回原始表名
+- **XORM**：生成 `xorm:"列名 类型 pk unique notnull default(...) autoincr comment('...')" json:"列名"` 标签（`autoincr` 由列的自增标记决定；注释用单引号包裹，特殊列名也会被引号包裹）
+- 主键列（包括表级 `PRIMARY KEY`）按 SQL 语义解析为不可空；复合 `UNIQUE` 约束只记录在 `indexes` 中，不会把组成列标记为单列唯一
+- PostgreSQL 的 `SERIAL` / `BIGSERIAL` / `SMALLSERIAL` 会自动标记 `autoIncrement: true`；未命名索引会自动生成 `idx_<列名>` 形式的名称
 - 使用 `generateDatabase` 或 `generateTableFile` 时，Go 系语言会在存在 `date` / `datetime` 列时自动引入 `time` 包
 - 表级外键和索引不会直接体现在当前四类类型定义的输出中，但会保留在 IR 的 `foreignKeys` / `indexes` 中
 
@@ -510,6 +521,14 @@ type Users struct {
 
 ```bash
 npm install
+npm run dev
+# 打开 http://localhost:5173/
+```
+
+也可以先构建再通过静态服务器打开 `index.html`：
+
+```bash
+npm install
 npm run build
 # 然后打开 index.html（或通过任意静态服务器访问）
 ```
@@ -523,11 +542,34 @@ npm run build
 </script>
 ```
 
+如果页面只需要单一方言，可以使用按方言拆分的较小构建（约 240–340KB）：
+
+- `dist/index.mysql.global.js`
+- `dist/index.postgres.global.js`
+- `dist/index.sqlite.global.js`
+- `dist/index.sqlserver.global.js`
+
+```html
+<script src="https://cdn.jsdelivr.net/npm/sql-quicktype@latest/dist/index.postgres.global.js"></script>
+<script>
+  const code = sqlQuicktype.generateCode(sql, {
+    language: 'typescript',
+    dialect: 'postgres',
+  });
+</script>
+```
+
 ## 开发
 
 ```bash
 # 安装依赖
 npm install
+
+# 启动浏览器演示服务（http://localhost:5173，同时监听构建）
+npm run dev
+
+# 仅监听库构建
+npm run dev:lib
 
 # 运行测试（Vitest）
 npm test
@@ -549,21 +591,8 @@ npm run build
 
 - `dist/index.js` / `dist/index.mjs` / `dist/index.d.ts`：Node 库入口
 - `dist/cli.js`：CLI 可执行文件
-- `dist/index.global.js`：浏览器全局脚本（`sqlQuicktype`）
-
-项目结构：
-
-```text
-src/
-├── cli.ts                # CLI 入口
-├── cli/                  # sql / db 命令与文件输出
-├── sql-parser.ts         # SQL → DatabaseSchema
-├── types.ts              # IR 类型定义、语言/模式常量
-├── generator/            # TypeScript / Go / GORM / XORM 生成器
-└── index.ts              # 库导出入口与 generateCode 便捷函数
-__tests__/                # 单元测试与集成测试
-index.html                # 浏览器演示页面
-```
+- `dist/index.global.js`：包含全部方言的浏览器全局脚本（`sqlQuicktype`）
+- `dist/index.{mysql,postgres,sqlite,sqlserver}.global.js`：按方言拆分的浏览器全局脚本
 
 ## 贡献
 
