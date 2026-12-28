@@ -1,5 +1,5 @@
 import { generateCode } from '../src';
-import { parseSQL } from '../src/sql-parser';
+import { parseSQL } from '../src/parser';
 
 describe('Integration', () => {
   describe('Full Pipeline: SQL → Code', () => {
@@ -16,7 +16,7 @@ describe('Integration', () => {
     it('should parse SQL and generate TypeScript', () => {
       const code = generateCode(sql, { language: 'typescript' });
       expect(code).toContain('interface Users');
-      expect(code).toContain('id?: number');
+      expect(code).toContain('id: number');
       expect(code).toContain('name: string');
       expect(code).toContain('email: string');
       expect(code).toContain('isActive?: boolean');
@@ -102,7 +102,7 @@ describe('Integration', () => {
       `;
       const code = generateCode(messySql, { language: 'typescript' });
       expect(code).toContain('interface Test');
-      expect(code).toContain('id?: number');
+      expect(code).toContain('id: number');
     });
   });
 
@@ -122,9 +122,9 @@ describe('Integration', () => {
 
       expect(schema.tables[0].columns).toHaveLength(4);
       // Each column generates a line in the output
-      const tsLines = tsCode.split('\n').filter(l => l.includes(':'));
+      const tsLines = tsCode.split('\n').filter((l) => l.includes(':'));
       expect(tsLines.length).toBeGreaterThanOrEqual(4);
-      const goLines = goCode.split('\n').filter(l => l.includes('\t'));
+      const goLines = goCode.split('\n').filter((l) => l.includes('\t'));
       expect(goLines.length).toBeGreaterThanOrEqual(4);
     });
   });

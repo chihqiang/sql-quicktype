@@ -1,63 +1,21 @@
-import { DatabaseSchema, TableSchema, ColumnSchema, SQLType } from '../types';
-import { BaseGenerator, Options } from './base';
+import { ColumnSchema } from '../types';
+import { Options } from './base';
+import { GoBaseGenerator } from './go-base';
 
 /**
  * XORM language generator
  * Generates type definitions conforming to XORM conventions
  */
-export class XormGenerator extends BaseGenerator {
-  private options: Options;
-
-  constructor(options: Options = { language: 'xorm' }) {
-    super();
-    this.options = options;
-  }
-
-  /**
-   * Generate type definitions for the entire database schema
-   */
-  generateDatabase(database: DatabaseSchema): string {
-    let result = `// Database: ${database.name}\n`;
-    result += `// Dialect: ${database.dialect}\n\n`;
-
-    // Add package statement if namespace is provided
-    if (this.options.namespace) {
-      result += `package ${this.options.namespace}\n\n`;
-    }
-
-    // Add imports if needed
-    if (this.needsTimeImport(database)) {
-      result += `import "time"\n\n`;
-    }
-
-    for (const table of database.tables) {
-      result += this.generateTable(table);
-      result += '\n';
-    }
-
-    return result;
-  }
-
-  /**
-   * Generate type definition for a single table
-   */
-  generateTable(table: TableSchema): string {
-    let result = `// ${table.name} table structure\n`;
-    result += `type ${this.formatTypeName(table.name)} struct {\n`;
-
-    for (const column of table.columns) {
-      result += this.generateColumn(column);
-    }
-
-    result += '}\n';
-    return result;
+export class XormGenerator extends GoBaseGenerator {
+  constructor(options: Options = {}) {
+    super(options);
   }
 
   /**
    * Generate column type definition
    */
-  generateColumn(column: ColumnSchema): string {
-    const fieldName = this.formatFieldName(column.name);
+  generateColumn(column: ColumnSchema, usedFieldNames?: Set<string>): string {
+    const fieldName = this.formatUniqueFieldName(column.name, usedFieldNames);
     const typeName = this.mapSQLType(column.type);
     const tag = this.generateXormTag(column);
 
@@ -71,113 +29,19 @@ export class XormGenerator extends BaseGenerator {
   }
 
   /**
-   * Map SQL type to XORM type
-   */
-  mapSQLType(type: SQLType): string {
-    switch (type.kind) {
-      case 'int':
-        return 'int';
-      case 'bigint':
-        return 'int64';
-      case 'float':
-        return 'float64';
-      case 'decimal':
-        return 'float64';
-      case 'varchar':
-      case 'text':
-        return 'string';
-      case 'boolean':
-        return 'bool';
-      case 'date':
-      case 'datetime':
-        return 'time.Time';
-      case 'json':
-        return 'interface{}';
-      case 'enum':
-        return 'string';
-      default:
-        return 'string';
-    }
-  }
-
-  protected getTableImports(table: TableSchema): string[] {
-    return this.tableNeedsTimeImport(table) ? ['time'] : [];
-  }
-
-  /**
    * Generate XORM struct tags
    */
   private generateXormTag(column: ColumnSchema): string {
     const tags = [];
 
     // add column tag
-    tags.push(`${column.name}`);
+    const columnName = /^[A-Za-z_][A-Za-z0-9_]*$/.test(column.name)
+      ? column.name
+      : `'${this.escapeXormTagValue(column.name)}'`;
+    tags.push(columnName);
 
     // add type tag
-    let typeTag = '';
-    switch (column.type.kind) {
-      case 'int':
-        typeTag = 'int';
-        if (column.type.length) {
-          typeTag += `(${column.type.length})`;
-        }
-        break;
-      case 'bigint':
-        typeTag = 'bigint';
-        if (column.type.length) {
-          typeTag += `(${column.type.length})`;
-        }
-        break;
-      case 'float':
-        typeTag = 'float';
-        if (column.type.precision) {
-          typeTag += `(${column.type.precision}`;
-          if (column.type.scale) {
-            typeTag += `,${column.type.scale}`;
-          }
-          typeTag += ')';
-        }
-        break;
-      case 'decimal':
-        typeTag = 'decimal';
-        if (column.type.precision) {
-          typeTag += `(${column.type.precision}`;
-          if (column.type.scale) {
-            typeTag += `,${column.type.scale}`;
-          }
-          typeTag += ')';
-        }
-        break;
-      case 'varchar':
-        typeTag = 'varchar';
-        if (column.type.length) {
-          typeTag += `(${column.type.length})`;
-        }
-        break;
-      case 'text':
-        typeTag = 'text';
-        break;
-      case 'boolean':
-        typeTag = 'bool';
-        break;
-      case 'date':
-        typeTag = 'date';
-        break;
-      case 'datetime':
-        typeTag = 'datetime';
-        break;
-      case 'json':
-        typeTag = 'json';
-        break;
-      case 'enum':
-        typeTag = 'enum';
-        break;
-      default:
-        typeTag = 'string';
-    }
-    if (typeTag) {
-      tags.push(typeTag);
-    }
+    tags.push(this.getSQLTypeTag(column.type));
 
     // add primaryKey tag
     if (column.primaryKey) {
@@ -201,17 +65,17 @@ export class XormGenerator extends BaseGenerator {
     }
 
     // add autoIncrement tag
-    if (column.generated) {
+    if (column.autoIncrement) {
       tags.push('autoincr');
     }
 
     // add comment tag
     if (column.comment) {
       tags.push(
-        `comment(${this.escapeTagValue(this.formatComment(column.comment))})`
+        `comment('${this.escapeXormTagValue(this.formatComment(column.comment))}')`
       );
     }
 
-    return `\`xorm:"${tags.join(' ')}" json:"${column.name}"\``;
+    return `\`xorm:"${tags.join(' ')}" json:"${this.escapeTagValue(column.name)}"\``;
   }
 }

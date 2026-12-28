@@ -7,7 +7,7 @@ import { BaseGenerator, Options } from './base';
  */
 export class TypeScriptGenerator extends BaseGenerator {
   private options: Options;
-  constructor(options: Options = { language: 'typescript' }) {
+  constructor(options: Options = {}) {
     super();
     this.options = options;
   }
@@ -16,15 +16,7 @@ export class TypeScriptGenerator extends BaseGenerator {
    * Format field name (camelCase)
    */
   protected formatFieldName(name: string): string {
-    return name
-      .split('_')
-      .map((part, index) => {
-        if (index === 0) {
-          return part.toLowerCase();
-        }
-        return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
-      })
-      .join('');
+    return this.toCamelCase(name, 'field');
   }
 
   /**
@@ -34,8 +26,9 @@ export class TypeScriptGenerator extends BaseGenerator {
     let result = `// Database: ${database.name}\n`;
     result += `// Dialect: ${database.dialect}\n\n`;
 
+    const usedTypeNames = new Set<string>();
     for (const table of database.tables) {
-      result += this.generateTable(table);
+      result += this.generateTable(table, usedTypeNames);
       result += '\n';
     }
 
@@ -45,12 +38,14 @@ export class TypeScriptGenerator extends BaseGenerator {
   /**
    * Generate type definition for a single table
    */
-  generateTable(table: TableSchema): string {
+  generateTable(table: TableSchema, usedTypeNames?: Set<string>): string {
+    const typeName = this.formatUniqueTypeName(table.name, usedTypeNames);
     let result = `// ${table.name} table structure\n`;
-    result += `export interface ${this.formatTypeName(table.name)} {\n`;
+    result += `export interface ${typeName} {\n`;
 
+    const usedFieldNames = new Set<string>();
     for (const column of table.columns) {
-      result += this.generateColumn(column);
+      result += this.generateColumn(column, usedFieldNames);
     }
 
     result += '}\n';
@@ -60,8 +55,8 @@ export class TypeScriptGenerator extends BaseGenerator {
   /**
    * Generate column type definition
    */
-  generateColumn(column: ColumnSchema): string {
-    const fieldName = this.formatFieldName(column.name);
+  generateColumn(column: ColumnSchema, usedFieldNames?: Set<string>): string {
+    const fieldName = this.formatUniqueFieldName(column.name, usedFieldNames);
     const typeName = this.mapSQLType(column.type);
     const optional = column.nullable ? '?' : '';
 
@@ -86,6 +81,8 @@ export class TypeScriptGenerator extends BaseGenerator {
       case 'decimal':
         return 'number';
       case 'varchar':
+      case 'char':
+      case 'uuid':
       case 'text':
         return 'string';
       case 'boolean':
@@ -97,11 +94,25 @@ export class TypeScriptGenerator extends BaseGenerator {
         return 'unknown';
       case 'enum':
         if (type.values && type.values.length > 0) {
-          return type.values.map((v) => `'${v}'`).join(' | ');
+          return type.values
+            .map((v) => `'${this.escapeStringLiteral(v)}'`)
+            .join(' | ');
         }
         return 'string';
+      case 'array': {
+        const element = this.mapSQLType(type.element);
+        return element.includes(' | ') ? `(${element})[]` : `${element}[]`;
+      }
       default:
         return 'string';
     }
+  }
+
+  private escapeStringLiteral(value: string): string {
+    return value
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/\r/g, '\\r')
+      .replace(/\n/g, '\\n');
   }
 }

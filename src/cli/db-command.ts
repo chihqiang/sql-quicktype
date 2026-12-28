@@ -7,9 +7,14 @@
  */
 
 import { Command } from 'commander';
-import { generateCodeToFiles, addCommonGenerateOptions } from './output';
-import { DEFAULT_NAMESPACE, LANGUAGES_REQUIRING_NAMESPACE } from '../types';
+import {
+  createGeneratorContext,
+  generateCodeToFiles,
+  addCommonGenerateOptions,
+} from './output';
 import mysql, { RowDataPacket } from 'mysql2/promise';
+
+const DB_CONNECTION_LIMIT = 5;
 
 export function dbCommand(program: Command) {
   const command = program
@@ -24,14 +29,27 @@ export function dbCommand(program: Command) {
     )
     .option('-u, --user <user>', 'MySQL database username', 'root')
     .option('-p, --password <password>', 'MySQL database password', '')
-    .option('-d, --database <database>', 'MySQL database name', 'test');
+    .option('-d, --database <database>', 'MySQL database name', 'test')
+    .option(
+      '--concurrency <count>',
+      'Number of concurrent database queries',
+      (value) => parseInt(value, 10),
+      DB_CONNECTION_LIMIT
+    );
 
-  addCommonGenerateOptions(command);
+  addCommonGenerateOptions(command, { dbNameDefault: null });
 
   command.action(async (options) => {
-    let connection: mysql.Connection | null = null;
+    let pool: mysql.Pool | null = null;
 
     try {
+      const concurrency = options.concurrency;
+      if (!Number.isInteger(concurrency) || concurrency < 1) {
+        throw new Error(
+          `Invalid concurrency: ${options.concurrency}. Expected a positive integer`
+        );
+      }
+
       const connectionOptions = {
         host: options.host,
         port: options.port,
@@ -43,26 +61,36 @@ export function dbCommand(program: Command) {
       console.log(
         `Connecting to ${connectionOptions.host}:${connectionOptions.port}/${connectionOptions.database}`
       );
-      connection = await mysql.createConnection(connectionOptions);
+      pool = mysql.createPool({
+        ...connectionOptions,
+        connectionLimit: concurrency,
+        waitForConnections: true,
+      });
+      await pool.execute('SELECT 1');
       console.log('Connected to database successfully');
 
-      const [tablesResult] = await connection.execute('SHOW TABLES');
+      const [tablesResult] = await pool.execute('SHOW TABLES');
       const rows = tablesResult as RowDataPacket[];
       const tables = rows.map((row) => Object.values(row)[0] as string);
       console.log(`Found ${tables.length} tables: ${tables.join(', ')}`);
 
-      const needsNamespace = LANGUAGES_REQUIRING_NAMESPACE.includes(
-        options.language
-      );
-      if (needsNamespace && !options.namespace) {
-        options.namespace = DEFAULT_NAMESPACE;
-      }
+      const baseGenerateOptions = {
+        output: options.output,
+        language: options.language,
+        mode: 'multi' as const,
+        namespace: options.namespace,
+        dialect: options.dialect,
+        dbName: options.dbName || options.database,
+        tinyint1AsInt: options.tinyint1AsInt,
+      };
+      const context = createGeneratorContext(baseGenerateOptions);
 
       const results = await Promise.allSettled(
         tables.map(async (tableName) => {
           console.log(`Processing table: ${tableName}`);
-          const [result] = await connection!.execute(
-            `SHOW CREATE TABLE \`${tableName}\``
+          const escapedTableName = tableName.replace(/`/g, '``');
+          const [result] = await pool!.execute(
+            `SHOW CREATE TABLE \`${escapedTableName}\``
           );
           const resultRows = result as RowDataPacket[];
           const createTableSql = resultRows[0]?.['Create Table'] as
@@ -72,14 +100,9 @@ export function dbCommand(program: Command) {
             throw new Error(`Failed to get CREATE TABLE for '${tableName}'`);
           }
 
-          await generateCodeToFiles(createTableSql, {
-            output: options.output,
-            language: options.language,
-            mode: 'multi',
-            namespace: options.namespace,
-            dialect: options.dialect,
-            dbName: options.dbName || options.database,
-            tinyint1AsInt: options.tinyint1AsInt,
+          await generateCodeToFiles(createTableSql, baseGenerateOptions, {
+            quiet: true,
+            context,
           });
         })
       );
@@ -104,14 +127,15 @@ export function dbCommand(program: Command) {
       );
       if (failedTables.length > 0) {
         console.log(`Failed tables: ${failedTables.join(', ')}`);
+        process.exitCode = 1;
       }
     } catch (error) {
       console.error('Error:', error);
-      process.exit(1);
+      process.exitCode = 1;
     } finally {
-      if (connection) {
+      if (pool) {
         try {
-          await connection.end();
+          await pool.end();
         } catch (error) {
           console.error('Error closing database connection:', error);
         }

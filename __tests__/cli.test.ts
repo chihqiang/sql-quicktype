@@ -1,4 +1,11 @@
-import { generateCodeToFiles, type GenerateOptions, type Language } from '../src/cli/output';
+import {
+  addCommonGenerateOptions,
+  createGeneratorContext,
+  generateCodeToFiles,
+  type GenerateOptions,
+  type Language,
+} from '../src/cli/output';
+import { Command } from 'commander';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -52,8 +59,30 @@ describe('CLI', () => {
 
     it('should throw for invalid language', async () => {
       await expect(
-        generateCodeToFiles(sql, { ...baseOptions, language: 'invalid' as Language })
+        generateCodeToFiles(sql, {
+          ...baseOptions,
+          language: 'invalid' as Language,
+        })
       ).rejects.toThrow('Invalid language');
+    });
+
+    it('should throw for invalid mode', async () => {
+      await expect(
+        generateCodeToFiles(sql, {
+          ...baseOptions,
+          mode: 'invalid' as GenerateOptions['mode'],
+        })
+      ).rejects.toThrow('Invalid mode');
+    });
+
+    it('should suppress logs in quiet mode', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        await generateCodeToFiles(sql, baseOptions, { quiet: true });
+        expect(logSpy).not.toHaveBeenCalled();
+      } finally {
+        logSpy.mockRestore();
+      }
     });
 
     it('should generate Go files with .go extension', async () => {
@@ -87,7 +116,10 @@ describe('CLI', () => {
       const files = fs.readdirSync(tmpDir);
       expect(files).toContain('users.go');
       expect(files).toContain('posts.go');
-      const userContent = fs.readFileSync(path.join(tmpDir, 'users.go'), 'utf-8');
+      const userContent = fs.readFileSync(
+        path.join(tmpDir, 'users.go'),
+        'utf-8'
+      );
       expect(userContent).toContain('package models');
     });
 
@@ -148,6 +180,36 @@ describe('CLI', () => {
       const filePath = path.join(tmpDir, fs.readdirSync(tmpDir)[0]);
       const content = fs.readFileSync(filePath, 'utf-8');
       expect(content).toContain('package models');
+    });
+
+    it('should reuse a prebuilt generator context', async () => {
+      const options: GenerateOptions = { ...baseOptions, language: 'go' };
+      const context = createGeneratorContext(options);
+      await generateCodeToFiles(sql, options, { context });
+
+      const files = fs.readdirSync(tmpDir);
+      expect(files).toHaveLength(1);
+      expect(context.generator).toBeDefined();
+      expect(context.fileExtension).toBe('.go');
+    });
+  });
+
+  describe('addCommonGenerateOptions', () => {
+    it('should default dbName to my_database by default', () => {
+      const command = addCommonGenerateOptions(new Command());
+      command.parse(['node', 'test']);
+      expect(command.opts().dbName).toBe('my_database');
+      expect(command.opts().language).toBe('typescript');
+      expect(command.opts().mode).toBeUndefined();
+    });
+
+    it('should allow disabling the dbName default for db command', () => {
+      const command = addCommonGenerateOptions(new Command(), {
+        dbNameDefault: null,
+      });
+      command.parse(['node', 'test']);
+      expect(command.opts().dbName).toBeUndefined();
+      expect(command.opts().language).toBe('typescript');
     });
   });
 });

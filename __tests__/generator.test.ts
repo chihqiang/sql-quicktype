@@ -1,5 +1,5 @@
-import { GeneratorFactory } from '../src/generator';
-import { parseSQL } from '../src/sql-parser';
+import { BaseGenerator, GeneratorFactory } from '../src/generator';
+import { parseSQL } from '../src/parser';
 
 describe('Generator', () => {
   const sql = `
@@ -81,7 +81,10 @@ describe('Generator', () => {
           age INT UNSIGNED
         );
       `;
-      const schema = parseSQL(unsignedSql, { dialect: 'mysql', dbName: 'test' });
+      const schema = parseSQL(unsignedSql, {
+        dialect: 'mysql',
+        dbName: 'test',
+      });
       const generator = GeneratorFactory.createGenerator('gorm');
       const code = generator.generateTable(schema.tables[0]);
       expect(code).toContain('type Test struct');
@@ -147,7 +150,7 @@ line2 "quoted"'
       const code = generator.generateDatabase(dbSchema);
 
       expect(code).toContain('interface Users');
-      expect(code).toContain('id?: number');
+      expect(code).toContain('id: number');
       expect(code).toContain('name: string');
     });
 
@@ -156,7 +159,7 @@ line2 "quoted"'
       const code = generator.generateTable(dbSchema.tables[0]);
 
       expect(code).toContain('interface Users');
-      expect(code).toContain('id?: number');
+      expect(code).toContain('id: number');
       expect(code).toContain('name: string');
     });
 
@@ -195,7 +198,10 @@ line2 "quoted"'
           email VARCHAR(255) NOT NULL
         );
       `;
-      const schema = parseSQL(nullableSql, { dialect: 'mysql', dbName: 'test' });
+      const schema = parseSQL(nullableSql, {
+        dialect: 'mysql',
+        dbName: 'test',
+      });
       const generator = GeneratorFactory.createGenerator('typescript');
       const code = generator.generateDatabase(schema);
       expect(code).toContain('name?');
@@ -209,7 +215,7 @@ line2 "quoted"'
 
       expect(code).toContain('type Users struct');
       expect(code).toContain('xorm:"');
-      expect(code).toContain('comment(user ID)');
+      expect(code).toContain("comment('user ID')");
     });
 
     it('should generate XORM code with namespace', () => {
@@ -338,7 +344,60 @@ line2 "quoted"'
       const schema = parseSQL(specialSql, { dialect: 'mysql', dbName: 'test' });
       const generator = GeneratorFactory.createGenerator('typescript');
       const code = generator.generateDatabase(schema);
-      expect(code).toContain('interface User data');
+      expect(code).toContain('interface UserData');
+      expect(code).toContain('fullName?: string');
+    });
+
+    it('should normalize camelCase and special-character identifiers', () => {
+      const specialSql = `
+        CREATE TABLE \`user-profiles\` (
+          \`firstName\` VARCHAR(255),
+          \`HTTPStatus\` INT,
+          \`email-address\` VARCHAR(255)
+        );
+      `;
+      const schema = parseSQL(specialSql, { dialect: 'mysql', dbName: 'test' });
+
+      const tsCode = GeneratorFactory.createGenerator(
+        'typescript'
+      ).generateTable(schema.tables[0]);
+      const gormCode = GeneratorFactory.createGenerator('gorm').generateTable(
+        schema.tables[0]
+      );
+
+      expect(tsCode).toContain('interface UserProfiles');
+      expect(tsCode).toContain('firstName?: string');
+      expect(tsCode).toContain('httpStatus?: number');
+      expect(tsCode).toContain('emailAddress?: string');
+
+      expect(gormCode).toContain('type UserProfiles struct');
+      expect(gormCode).toContain('FirstName string');
+      expect(gormCode).toContain('HttpStatus int');
+      expect(gormCode).toContain('EmailAddress string');
+    });
+
+    it('should distinguish default literals from SQL expressions', () => {
+      const sql = `
+        CREATE TABLE defaults (
+          id INT PRIMARY KEY NOT NULL,
+          title VARCHAR(50) NOT NULL DEFAULT 'foo(bar)',
+          created_at DATETIME DEFAULT NOW(),
+          amount INT DEFAULT (1 + 2)
+        );
+      `;
+      const schema = parseSQL(sql, { dialect: 'mysql', dbName: 'test' });
+
+      expect(schema.tables[0].columns[1].defaultExpression).toBe(false);
+      expect(schema.tables[0].columns[2].defaultExpression).toBe(true);
+      expect(schema.tables[0].columns[2].default).toBe('NOW()');
+      expect(schema.tables[0].columns[3].default).toBe('(1 + 2)');
+
+      const gormCode = GeneratorFactory.createGenerator('gorm').generateTable(
+        schema.tables[0]
+      );
+      expect(gormCode).toContain("default:'foo(bar)'");
+      expect(gormCode).toContain('default:NOW()');
+      expect(gormCode).toContain('default:(1 + 2)');
     });
 
     it('should handle tables with foreign keys', () => {
@@ -447,6 +506,339 @@ line2 "quoted"'
       expect(code).toContain('CVarchar string');
       expect(code).toContain('CBoolean bool');
       expect(code).toContain('CDate time.Time');
+    });
+  });
+
+  describe('Generator metadata and escaping', () => {
+    it('should emit autoIncrement tags from AUTO_INCREMENT columns', () => {
+      const sql = `
+        CREATE TABLE users (
+          id INT PRIMARY KEY NOT NULL AUTO_INCREMENT,
+          name VARCHAR(20) NOT NULL
+        );
+      `;
+      const schema = parseSQL(sql, { dialect: 'mysql', dbName: 'test' });
+
+      const gormCode = GeneratorFactory.createGenerator('gorm').generateTable(
+        schema.tables[0]
+      );
+      const xormCode = GeneratorFactory.createGenerator('xorm').generateTable(
+        schema.tables[0]
+      );
+
+      expect(gormCode).toContain('autoIncrement');
+      expect(xormCode).toContain('autoincr');
+    });
+
+    it('should escape quotes and backslashes in generated strings', () => {
+      const sql = `
+        CREATE TABLE posts (
+          id INT PRIMARY KEY NOT NULL,
+          title VARCHAR(50) NOT NULL DEFAULT 'it''s',
+          status ENUM('it''s', 'ok')
+        );
+      `;
+      const schema = parseSQL(sql, { dialect: 'mysql', dbName: 'test' });
+
+      const tsCode = GeneratorFactory.createGenerator(
+        'typescript'
+      ).generateTable(schema.tables[0]);
+      const gormCode = GeneratorFactory.createGenerator('gorm').generateTable(
+        schema.tables[0]
+      );
+
+      expect(tsCode).toContain("status?: 'it\\'s' | 'ok'");
+      expect(gormCode).toContain("default:'it''s'");
+    });
+
+    it('should sanitize GORM separators and quote XORM comments', () => {
+      const sql = `
+        CREATE TABLE notes (
+          id INT PRIMARY KEY NOT NULL,
+          title VARCHAR(50) NOT NULL DEFAULT 'a;b' COMMENT 'x;y it''s'
+        );
+      `;
+      const schema = parseSQL(sql, { dialect: 'mysql', dbName: 'test' });
+
+      const gormCode = GeneratorFactory.createGenerator('gorm').generateTable(
+        schema.tables[0]
+      );
+      const xormCode = GeneratorFactory.createGenerator('xorm').generateTable(
+        schema.tables[0]
+      );
+
+      expect(gormCode).toContain("default:'a,b'");
+      expect(gormCode).toContain("comment:x,y it's");
+      expect(xormCode).toContain("comment('x;y it’s')");
+    });
+
+    it('should quote non-simple XORM column names', () => {
+      const sql = 'CREATE TABLE notes (`full name` VARCHAR(50));';
+      const schema = parseSQL(sql, { dialect: 'mysql', dbName: 'test' });
+
+      const xormCode = GeneratorFactory.createGenerator('xorm').generateTable(
+        schema.tables[0]
+      );
+      expect(xormCode).toContain("'full name' varchar(50)");
+    });
+
+    it('should deduplicate normalized field and type names', () => {
+      const sql = `
+        CREATE TABLE \`user-profiles\` (
+          user_id INT,
+          userId INT,
+          UserID INT
+        );
+        CREATE TABLE \`userProfiles\` (
+          id INT
+        );
+      `;
+      const schema = parseSQL(sql, { dialect: 'mysql', dbName: 'test' });
+
+      const tsCode =
+        GeneratorFactory.createGenerator('typescript').generateDatabase(schema);
+      expect(tsCode).toContain('export interface UserProfiles {');
+      expect(tsCode).toContain('export interface UserProfiles2 {');
+      expect(tsCode).toContain('userId?: number');
+      expect(tsCode).toContain('userId2?: number');
+      expect(tsCode).toContain('userId3?: number');
+
+      const gormCode =
+        GeneratorFactory.createGenerator('gorm').generateDatabase(schema);
+      expect(gormCode).toContain('type UserProfiles struct');
+      expect(gormCode).toContain('type UserProfiles2 struct');
+      expect(gormCode).toContain('func (UserProfiles) TableName() string');
+      expect(gormCode).toContain('return "user-profiles"');
+      expect(gormCode).toContain('func (UserProfiles2) TableName() string');
+      expect(gormCode).toContain('return "userProfiles"');
+    });
+
+    it('should generate tags for char and uuid types', () => {
+      const sql = `
+        CREATE TABLE entities (
+          id INT PRIMARY KEY NOT NULL,
+          code CHAR(5),
+          uid UUID
+        );
+      `;
+      const schema = parseSQL(sql, { dialect: 'postgres', dbName: 'test' });
+
+      const gormCode = GeneratorFactory.createGenerator('gorm').generateTable(
+        schema.tables[0]
+      );
+      expect(gormCode).toContain('Code string');
+      expect(gormCode).toContain('type:char(5)');
+      expect(gormCode).toContain('Uid string');
+      expect(gormCode).toContain('type:uuid');
+    });
+
+    it('should generate TypeScript and Go array types', () => {
+      const sql = `
+        CREATE TABLE posts (
+          id INT PRIMARY KEY NOT NULL,
+          tags TEXT[],
+          nums INT[]
+        );
+      `;
+      const schema = parseSQL(sql, { dialect: 'postgres', dbName: 'test' });
+
+      const tsCode = GeneratorFactory.createGenerator(
+        'typescript'
+      ).generateTable(schema.tables[0]);
+      expect(tsCode).toContain('tags?: string[]');
+      expect(tsCode).toContain('nums?: number[]');
+
+      const gormCode = GeneratorFactory.createGenerator('gorm').generateTable(
+        schema.tables[0]
+      );
+      expect(gormCode).toContain('Tags []string');
+      expect(gormCode).toContain('type:text[]');
+      expect(gormCode).toContain('Nums []int');
+      expect(gormCode).toContain('type:int[]');
+    });
+
+    it('should parse complex default expressions', () => {
+      const sql = `
+        CREATE TABLE defaults (
+          id INT PRIMARY KEY NOT NULL,
+          a INT DEFAULT 1 + 2 * 3,
+          b INT DEFAULT (1 + 2) * 3
+        );
+      `;
+      const schema = parseSQL(sql, { dialect: 'mysql', dbName: 'test' });
+
+      expect(schema.tables[0].columns[1].default).toBe('1 + 2 * 3');
+      expect(schema.tables[0].columns[2].default).toBe('(1 + 2) * 3');
+    });
+
+    it('should format defaults for manually constructed schemas', () => {
+      const table = {
+        name: 'events',
+        columns: [
+          {
+            name: 'ts',
+            type: { kind: 'datetime' },
+            nullable: true,
+            primaryKey: false,
+            unique: false,
+            default: 'CURRENT_TIMESTAMP',
+          },
+          {
+            name: 'now_flag',
+            type: { kind: 'datetime' },
+            nullable: true,
+            primaryKey: false,
+            unique: false,
+            default: 'now()',
+          },
+          {
+            name: 'computed',
+            type: { kind: 'int' },
+            nullable: true,
+            primaryKey: false,
+            unique: false,
+            default: '(1)',
+          },
+          {
+            name: 'fn',
+            type: { kind: 'varchar' },
+            nullable: true,
+            primaryKey: false,
+            unique: false,
+            default: 'foo(bar)',
+          },
+          {
+            name: 'today',
+            type: { kind: 'date' },
+            nullable: true,
+            primaryKey: false,
+            unique: false,
+            default: 'CURRENT_DATE',
+          },
+          {
+            name: 'label',
+            type: { kind: 'varchar' },
+            nullable: true,
+            primaryKey: false,
+            unique: false,
+            default: "it's",
+          },
+          {
+            name: 'empty',
+            type: { kind: 'text' },
+            nullable: true,
+            primaryKey: false,
+            unique: false,
+            default: '',
+          },
+          {
+            name: 'no_default',
+            type: { kind: 'int' },
+            nullable: true,
+            primaryKey: false,
+            unique: false,
+            default: null,
+          },
+        ],
+        primaryKeys: [],
+        indexes: [],
+      };
+
+      const code = GeneratorFactory.createGenerator('gorm').generateTable(
+        table as any
+      );
+      expect(code).toContain('default:CURRENT_TIMESTAMP');
+      expect(code).toContain('default:now()');
+      expect(code).toContain('default:(1)');
+      expect(code).toContain('default:foo(bar)');
+      expect(code).toContain('default:CURRENT_DATE');
+      expect(code).toContain("default:'it''s'");
+      expect(code).toContain("default:''");
+      expect(code).toContain(
+        'NoDefault int `gorm:"column:no_default;type:int" json:"no_default"`'
+      );
+    });
+
+    it('should fall back for empty and punctuation-only identifiers', () => {
+      const table = {
+        name: '___',
+        columns: [
+          {
+            name: '---',
+            type: { kind: 'int' },
+            nullable: true,
+            primaryKey: false,
+            unique: false,
+          },
+        ],
+        primaryKeys: [],
+        indexes: [],
+      };
+
+      const tsCode = GeneratorFactory.createGenerator(
+        'typescript'
+      ).generateTable(table as any);
+      const gormCode = GeneratorFactory.createGenerator('gorm').generateTable(
+        table as any
+      );
+
+      expect(tsCode).toContain('export interface Table');
+      expect(tsCode).toContain('field?: number');
+      expect(gormCode).toContain('type Table struct');
+      expect(gormCode).toContain('Field int');
+
+      const digitSql =
+        'CREATE TABLE `123table` (`456col` INT PRIMARY KEY NOT NULL)';
+      const digitSchema = parseSQL(digitSql, {
+        dialect: 'mysql',
+        dbName: 'test',
+      });
+      const digitTs = GeneratorFactory.createGenerator(
+        'typescript'
+      ).generateTable(digitSchema.tables[0]);
+      expect(digitTs).toContain('export interface _123table');
+      expect(digitTs).toContain('_456col: number');
+    });
+
+    it('should escape quotes in table and column names', () => {
+      const sql = 'CREATE TABLE `user"data` (`col name` VARCHAR(20))';
+      const schema = parseSQL(sql, { dialect: 'mysql', dbName: 'test' });
+      const gormCode = GeneratorFactory.createGenerator('gorm').generateTable(
+        schema.tables[0]
+      );
+
+      expect(gormCode).toContain('func (UserData) TableName() string');
+      expect(gormCode).toContain('return "user\\"data"');
+      expect(gormCode).toContain('column:col name');
+      expect(gormCode).toContain('json:"col name"');
+    });
+
+    it('should format multiple imports in per-table files', () => {
+      class MultiImportGenerator extends BaseGenerator {
+        generateDatabase() {
+          return '';
+        }
+        generateTable() {
+          return 'body\n';
+        }
+        generateColumn() {
+          return '';
+        }
+        mapSQLType() {
+          return 'string';
+        }
+        protected getTableImports() {
+          return ['time', 'fmt'];
+        }
+      }
+
+      const code = new MultiImportGenerator().generateTableFile(
+        dbSchema.tables[0],
+        'models'
+      );
+      expect(code).toContain('package models');
+      expect(code).toContain('import (\n\t"time"\n\t"fmt"\n)');
+      expect(code).toContain('body');
     });
   });
 });

@@ -6,9 +6,9 @@ import type { Language } from '../types';
  */
 export interface Options {
   /**
-   * Target language
+   * Target language (optional; the factory already selects the generator)
    */
-  language: Language;
+  language?: Language;
 
   /**
    * Whether to generate comments (default: true)
@@ -34,12 +34,18 @@ export abstract class BaseGenerator {
   /**
    * Generate type definitions for a single table
    */
-  abstract generateTable(table: TableSchema): string;
+  abstract generateTable(
+    table: TableSchema,
+    usedTypeNames?: Set<string>
+  ): string;
 
   /**
    * Generate column type definition
    */
-  abstract generateColumn(column: ColumnSchema): string;
+  abstract generateColumn(
+    column: ColumnSchema,
+    usedFieldNames?: Set<string>
+  ): string;
 
   /**
    * Map SQL type to target language type
@@ -47,27 +53,87 @@ export abstract class BaseGenerator {
   abstract mapSQLType(type: SQLType): string;
 
   /**
+   * Split an identifier into words on separators and camelCase boundaries
+   */
+  protected splitWords(name: string): string[] {
+    return name
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .replace(/[^A-Za-z0-9]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+  }
+
+  private capitalizeWord(word: string): string {
+    return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+  }
+
+  protected toPascalCase(name: string, fallback: string): string {
+    const words = this.splitWords(name);
+    if (words.length === 0) {
+      return fallback;
+    }
+    const result = words.map((word) => this.capitalizeWord(word)).join('');
+    return /^[0-9]/.test(result) ? `_${result}` : result;
+  }
+
+  protected toCamelCase(name: string, fallback: string): string {
+    const words = this.splitWords(name);
+    if (words.length === 0) {
+      return fallback;
+    }
+    const [first, ...rest] = words;
+    const result =
+      first.toLowerCase() +
+      rest.map((word) => this.capitalizeWord(word)).join('');
+    return /^[0-9]/.test(result) ? `_${result}` : result;
+  }
+
+  /**
    * Format type name (e.g., PascalCase)
    */
   protected formatTypeName(name: string): string {
-    return name
-      .split('_')
-      .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
-      .join('');
+    return this.toPascalCase(name, 'Table');
   }
 
   /**
    * Format field name
    */
   protected formatPascalCase(name: string): string {
-    return name
-      .split('_')
-      .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
-      .join('');
+    return this.toPascalCase(name, 'Field');
   }
 
   protected formatFieldName(name: string): string {
     return this.formatPascalCase(name);
+  }
+
+  private makeUniqueName(name: string, used?: Set<string>): string {
+    if (!used) {
+      return name;
+    }
+    let candidate = name;
+    let suffix = 2;
+    while (used.has(candidate)) {
+      candidate = `${name}${suffix}`;
+      suffix++;
+    }
+    used.add(candidate);
+    return candidate;
+  }
+
+  protected formatUniqueTypeName(
+    name: string,
+    usedTypeNames?: Set<string>
+  ): string {
+    return this.makeUniqueName(this.formatTypeName(name), usedTypeNames);
+  }
+
+  protected formatUniqueFieldName(
+    name: string,
+    usedFieldNames?: Set<string>
+  ): string {
+    return this.makeUniqueName(this.formatFieldName(name), usedFieldNames);
   }
 
   /**
@@ -79,10 +145,16 @@ export abstract class BaseGenerator {
     if (value === null || value === undefined) {
       return null;
     }
+    if (column.defaultExpression === true) {
+      return value;
+    }
     if (value === '') {
       return "''";
     }
-    if (this.isDefaultExpression(value)) {
+    if (
+      column.defaultExpression === undefined &&
+      this.isDefaultExpression(value)
+    ) {
       return value;
     }
 
@@ -92,15 +164,20 @@ export abstract class BaseGenerator {
       case 'date':
       case 'datetime':
       case 'enum':
-        return `'${value}'`;
+        return `'${value.replace(/'/g, "''")}'`;
       default:
         return value;
     }
   }
 
+  /**
+   * Fallback heuristic for manually constructed schemas without
+   * the defaultExpression flag from the parser
+   */
   private isDefaultExpression(value: string): boolean {
     return (
       /^current_timestamp(?:\(\d*\))?$/i.test(value) ||
+      /^current_date$/i.test(value) ||
       /^now\(\)$/i.test(value) ||
       /^[a-z_][a-z0-9_]*\(.*\)$/i.test(value) ||
       /^\(.*\)$/.test(value)
@@ -130,6 +207,20 @@ export abstract class BaseGenerator {
       .replace(/"/g, '\\"')
       .replace(/`/g, "'")
       .replace(/[\r\n]+/g, ' ');
+  }
+
+  /**
+   * Escape a value for a GORM tag; GORM uses ';' as option separator
+   */
+  protected escapeGormTagValue(value: string): string {
+    return this.escapeTagValue(value.replace(/;/g, ','));
+  }
+
+  /**
+   * Escape a value for an XORM quoted tag value (e.g. comment('...'))
+   */
+  protected escapeXormTagValue(value: string): string {
+    return this.escapeTagValue(value.replace(/['`]/g, '’'));
   }
 
   /**
@@ -189,7 +280,7 @@ export class GeneratorFactory {
 
   static createGenerator(
     language: Language,
-    options: Options = { language }
+    options: Options = {}
   ): BaseGenerator {
     const Generator = this.registry[language];
     if (!Generator) {

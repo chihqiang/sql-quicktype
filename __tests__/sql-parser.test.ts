@@ -1,4 +1,4 @@
-import { parseSQL, TypeResolver } from '../src/sql-parser';
+import { parseSQL, SQLParser, TypeResolver } from '../src/parser';
 
 describe('SQL Parser', () => {
   describe('parseSQL', () => {
@@ -844,6 +844,401 @@ describe('SQL Parser', () => {
         expect(columns[6].type.precision).toBeUndefined();
         expect(columns[6].type.scale).toBeUndefined();
       }
+    });
+  });
+
+  describe('parser robustness', () => {
+    it('should preserve whitespace and semicolons inside string literals', () => {
+      const sql = `CREATE TABLE t (
+        id INT PRIMARY KEY NOT NULL,
+        name VARCHAR(50) NOT NULL DEFAULT 'a  b',
+        note VARCHAR(50) DEFAULT 'x;;y'
+      );;`;
+
+      const dbSchema = parseSQL(sql, { dialect: 'mysql', dbName: 'test_db' });
+      const columns = dbSchema.tables[0].columns;
+
+      expect(columns[1].default).toBe('a  b');
+      expect(columns[2].default).toBe('x;;y');
+    });
+
+    it('should preserve apostrophes in table and column comments', () => {
+      const sql = `
+        CREATE TABLE users (
+          id INT PRIMARY KEY COMMENT 'it''s id'
+        ) COMMENT 'user''s table';
+      `;
+
+      const dbSchema = parseSQL(sql, { dialect: 'mysql', dbName: 'test_db' });
+      const table = dbSchema.tables[0];
+
+      expect(table.comment).toBe("user's table");
+      expect(table.columns[0].comment).toBe("it's id");
+    });
+
+    it('should parse AUTO_INCREMENT separately from generated columns', () => {
+      const sql = `
+        CREATE TABLE users (
+          id INT PRIMARY KEY AUTO_INCREMENT,
+          name VARCHAR(255) NOT NULL
+        );
+      `;
+
+      const dbSchema = parseSQL(sql, { dialect: 'mysql', dbName: 'test_db' });
+      const table = dbSchema.tables[0];
+
+      expect(table.columns[0].autoIncrement).toBe(true);
+      expect(table.columns[0].generated).toBe(false);
+      expect(table.autoIncrement).toBe(true);
+      expect(table.columns[1].autoIncrement).toBe(false);
+    });
+
+    it('should normalize dialect aliases', () => {
+      const sql =
+        'CREATE TABLE users (id INT PRIMARY KEY NOT NULL, name VARCHAR(255))';
+
+      expect(
+        parseSQL(sql, { dialect: 'postgres' }).tables[0].columns[0].name
+      ).toBe('id');
+      expect(
+        parseSQL(sql, { dialect: 'sqlserver' }).tables[0].columns[0].name
+      ).toBe('id');
+    });
+
+    it('should ignore comments when ignoreComments is enabled', () => {
+      const sql = `
+        CREATE TABLE users (
+          id INT PRIMARY KEY COMMENT 'user ID'
+        ) COMMENT 'users table';
+      `;
+
+      const dbSchema = parseSQL(sql, {
+        dialect: 'mysql',
+        dbName: 'test_db',
+        ignoreComments: true,
+      });
+
+      expect(dbSchema.tables[0].comment).toBeUndefined();
+      expect(dbSchema.tables[0].columns[0].comment).toBeUndefined();
+    });
+
+    it('should treat primary key columns as non-nullable', () => {
+      const inlinePk = parseSQL(
+        'CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR(20))',
+        { dialect: 'mysql', dbName: 'test_db' }
+      );
+      expect(inlinePk.tables[0].columns[0].nullable).toBe(false);
+      expect(inlinePk.tables[0].columns[1].nullable).toBe(true);
+
+      const tablePk = parseSQL(
+        'CREATE TABLE items (a INT, b INT, PRIMARY KEY (a))',
+        { dialect: 'mysql', dbName: 'test_db' }
+      );
+      expect(tablePk.tables[0].columns[0].nullable).toBe(false);
+      expect(tablePk.tables[0].columns[1].nullable).toBe(true);
+    });
+
+    it('should only mark single-column unique constraints on columns', () => {
+      const sql = `
+        CREATE TABLE items (
+          a INT,
+          b INT,
+          c INT,
+          UNIQUE (a, b),
+          UNIQUE (c)
+        );
+      `;
+
+      const table = parseSQL(sql, { dialect: 'mysql', dbName: 'test_db' })
+        .tables[0];
+
+      expect(table.columns[0].unique).toBe(false);
+      expect(table.columns[1].unique).toBe(false);
+      expect(table.columns[2].unique).toBe(true);
+      expect(table.indexes).toHaveLength(2);
+    });
+  });
+
+  describe('extended SQL type mappings', () => {
+    it('should map MySQL extended types', () => {
+      const sql = `
+        CREATE TABLE t (
+          a CHAR(10),
+          b NUMERIC(10,2),
+          c TINYTEXT,
+          d MEDIUMTEXT
+        );
+      `;
+      const columns = parseSQL(sql, { dialect: 'mysql', dbName: 'test_db' })
+        .tables[0].columns;
+
+      expect(columns[0].type).toEqual({ kind: 'char', length: 10 });
+      expect(columns[1].type).toMatchObject({
+        kind: 'decimal',
+        precision: 10,
+        scale: 2,
+      });
+      expect(columns[2].type.kind).toBe('text');
+      expect(columns[3].type.kind).toBe('text');
+    });
+
+    it('should map PostgreSQL types', () => {
+      const sql = `
+        CREATE TABLE t (
+          a UUID,
+          b JSONB,
+          c BYTEA,
+          d SERIAL,
+          e BIGSERIAL,
+          f TIMESTAMPTZ,
+          g CHARACTER VARYING(20)
+        );
+      `;
+      const columns = parseSQL(sql, { dialect: 'postgres', dbName: 'test_db' })
+        .tables[0].columns;
+
+      expect(columns[0].type.kind).toBe('uuid');
+      expect(columns[1].type.kind).toBe('json');
+      expect(columns[2].type.kind).toBe('text');
+      expect(columns[3].type.kind).toBe('int');
+      expect(columns[4].type.kind).toBe('bigint');
+      expect(columns[5].type.kind).toBe('datetime');
+      expect(columns[6].type).toEqual({ kind: 'varchar', length: 20 });
+    });
+
+    it('should map SQL Server types', () => {
+      const sql = `
+        CREATE TABLE t (
+          a NVARCHAR(50),
+          b UNIQUEIDENTIFIER,
+          c NCHAR(5)
+        );
+      `;
+      const columns = parseSQL(sql, { dialect: 'sqlserver', dbName: 'test_db' })
+        .tables[0].columns;
+
+      expect(columns[0].type).toEqual({ kind: 'varchar', length: 50 });
+      expect(columns[1].type.kind).toBe('uuid');
+      expect(columns[2].type).toEqual({ kind: 'char', length: 5 });
+    });
+
+    it('should map MySQL binary, bit, set and blob types', () => {
+      const sql = `
+        CREATE TABLE t (
+          a BINARY(16),
+          b VARBINARY(32),
+          c BIT,
+          d BIT(8),
+          e MEDIUMBLOB,
+          f LONGBLOB,
+          g SET('a', 'b')
+        );
+      `;
+      const columns = parseSQL(sql, { dialect: 'mysql', dbName: 'test_db' })
+        .tables[0].columns;
+
+      expect(columns[0].type.kind).toBe('text');
+      expect(columns[1].type.kind).toBe('text');
+      expect(columns[2].type.kind).toBe('boolean');
+      expect(columns[3].type.kind).toBe('int');
+      expect(columns[4].type.kind).toBe('text');
+      expect(columns[5].type.kind).toBe('text');
+      expect(columns[6].type.kind).toBe('text');
+    });
+
+    it('should map PostgreSQL arrays, interval and money types', () => {
+      const sql = `
+        CREATE TABLE t (
+          a INT[],
+          b TEXT[],
+          c INTERVAL,
+          d MONEY
+        );
+      `;
+      const columns = parseSQL(sql, { dialect: 'postgres', dbName: 'test_db' })
+        .tables[0].columns;
+
+      expect(columns[0].type).toEqual({
+        kind: 'array',
+        element: { kind: 'int' },
+      });
+      expect(columns[1].type).toEqual({
+        kind: 'array',
+        element: { kind: 'text' },
+      });
+      expect(columns[2].type.kind).toBe('text');
+      expect(columns[3].type.kind).toBe('decimal');
+    });
+
+    it('should map SQL Server datetime2, smalldatetime, money and ntext', () => {
+      const sql = `
+        CREATE TABLE t (
+          a DATETIME2,
+          b DATETIME2(7),
+          c SMALLDATETIME,
+          d MONEY,
+          e NTEXT
+        );
+      `;
+      const columns = parseSQL(sql, { dialect: 'sqlserver', dbName: 'test_db' })
+        .tables[0].columns;
+
+      expect(columns[0].type.kind).toBe('datetime');
+      expect(columns[1].type.kind).toBe('datetime');
+      expect(columns[2].type.kind).toBe('datetime');
+      expect(columns[3].type.kind).toBe('decimal');
+      expect(columns[4].type.kind).toBe('text');
+    });
+  });
+
+  describe('additional parser details', () => {
+    it('should mark PostgreSQL serial types as autoIncrement', () => {
+      const sql = `
+        CREATE TABLE t (
+          a SERIAL,
+          b BIGSERIAL,
+          c SMALLSERIAL
+        );
+      `;
+      const table = parseSQL(sql, { dialect: 'postgres', dbName: 'test_db' })
+        .tables[0];
+
+      expect(table.columns.map((col) => col.autoIncrement)).toEqual([
+        true,
+        true,
+        true,
+      ]);
+      expect(table.autoIncrement).toBe(true);
+    });
+
+    it('should generate a fallback name for unnamed indexes', () => {
+      const sql = 'CREATE TABLE t (a INT, INDEX (a))';
+      const table = parseSQL(sql, { dialect: 'mysql', dbName: 'test_db' })
+        .tables[0];
+
+      expect(table.indexes).toEqual([
+        { name: 'idx_a', columns: ['a'], unique: false, type: undefined },
+      ]);
+    });
+
+    it('should accept SQL Server bracket identifiers with semicolons', () => {
+      const sql = 'CREATE TABLE [weird;table] ([id;column] INT PRIMARY KEY)';
+      const table = parseSQL(sql, { dialect: 'sqlserver', dbName: 'test_db' })
+        .tables[0];
+
+      expect(table.name).toBe('weird;table');
+      expect(table.columns[0].name).toBe('id;column');
+    });
+
+    it('should support a custom DialectParserAdapter', () => {
+      const adapter = {
+        parse: () => [],
+        normalize: () => [
+          {
+            name: 'custom_table',
+            columns: [
+              {
+                name: 'id',
+                definition: { dataType: 'INT' },
+                nullable: false,
+                primaryKey: true,
+                unique: false,
+                unsigned: false,
+                generated: false,
+                autoIncrement: true,
+              },
+            ],
+            primaryKeys: ['id'],
+            foreignKeys: [],
+            indexes: [],
+          },
+        ],
+      };
+
+      const parser = new SQLParser(
+        { dialect: 'mysql', dbName: 'custom_db' },
+        adapter
+      );
+      const schema = parser.parseDatabase([]);
+
+      expect(schema.name).toBe('custom_db');
+      expect(schema.tables[0].name).toBe('custom_table');
+      expect(schema.tables[0].columns[0].type.kind).toBe('int');
+    });
+
+    it('should throw for unsupported dialects', () => {
+      expect(() =>
+        parseSQL('CREATE TABLE t (id INT)', { dialect: 'oracle' })
+      ).toThrow('oracle is not supported currently');
+    });
+
+    it('should report strict mode errors with table context', () => {
+      const adapter = {
+        parse: () => [],
+        normalize: () => [
+          {
+            name: 'strict_table',
+            columns: [
+              {
+                name: 'mystery',
+                definition: { dataType: 'MYSTERY_TYPE' },
+                nullable: true,
+                primaryKey: false,
+                unique: false,
+                unsigned: false,
+                generated: false,
+                autoIncrement: false,
+              },
+            ],
+            primaryKeys: [],
+            foreignKeys: [],
+            indexes: [],
+          },
+        ],
+      };
+      const parser = new SQLParser(
+        { dialect: 'mysql', strictMode: true },
+        adapter
+      );
+
+      expect(() => parser.parseDatabase([])).toThrow(
+        'Error parsing table strict_table: Unsupported SQL type: mystery_type'
+      );
+      expect(
+        new SQLParser({ dialect: 'mysql' }, adapter).parseDatabase([]).tables[0]
+          .columns[0].type.kind
+      ).toBe('text');
+    });
+
+    it('should ignore comments and handle line/block comments between statements', () => {
+      const sql = `
+        CREATE TABLE first_table (id INT PRIMARY KEY) -- comment ;;
+        ;
+        /* block ;; comment */
+        CREATE TABLE second_table (id INT PRIMARY KEY);;
+      `;
+      const schema = parseSQL(sql, { dialect: 'mysql', dbName: 'test_db' });
+      expect(schema.tables.map((t) => t.name)).toEqual([
+        'first_table',
+        'second_table',
+      ]);
+    });
+
+    it('should handle SAVE/REPLACE semantics in default values with special chars', () => {
+      const sql = `
+        CREATE TABLE notes (
+          id INT PRIMARY KEY NOT NULL,
+          body VARCHAR(100) DEFAULT 'a;;b' COMMENT 'line1
+line2 with \\\\ slash and ''quote'''
+        );
+      `;
+      const schema = parseSQL(sql, { dialect: 'mysql', dbName: 'test_db' });
+      const body = schema.tables[0].columns[1];
+
+      expect(body.name).toBe('body');
+      expect(body.comment).toContain('line1');
+      expect(body.comment).toContain('quote');
+      expect(body.default).toBe('a;;b');
     });
   });
 });

@@ -1,8 +1,47 @@
-import { resolve } from 'path'
-import { defineConfig } from 'vite'
-import dts from 'vite-plugin-dts'
+import { resolve } from 'path';
+import { defineConfig } from 'vite';
+import dts from 'vite-plugin-dts';
 
-const external = ['commander', 'mysql2', 'node-sql-parser']
+const external = ['commander', 'mysql2', /^node-sql-parser(\/.*)?$/];
+
+const browserParsers = [
+  'mysql',
+  'postgresql',
+  'sqlite',
+  'transactsql',
+] as const;
+
+const browserDialects: Record<string, string> = {
+  mysql: 'mysql',
+  postgres: 'postgresql',
+  sqlite: 'sqlite',
+  sqlserver: 'transactsql',
+};
+
+function createDialectStubPlugin(includedParser: string) {
+  const excluded = new Set(
+    browserParsers
+      .filter((parser) => parser !== includedParser)
+      .map((parser) => `node-sql-parser/build/${parser}.js`)
+  );
+
+  return {
+    name: 'browser-dialect-stub',
+    enforce: 'pre' as const,
+    resolveId(id: string) {
+      if (excluded.has(id)) {
+        return `\0stub:${id}`;
+      }
+      return null;
+    },
+    load(id: string) {
+      if (id.startsWith('\0stub:')) {
+        return 'export default {};';
+      }
+      return null;
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   if (mode === 'cli') {
@@ -22,27 +61,33 @@ export default defineConfig(({ mode }) => {
         outDir: 'dist',
         emptyOutDir: false,
       },
-    }
+    };
   }
 
-  if (mode === 'iife') {
+  if (mode === 'iife' || mode.startsWith('iife-')) {
+    const dialectKey = mode === 'iife' ? undefined : mode.slice('iife-'.length);
+    const includedParser = dialectKey ? browserDialects[dialectKey] : undefined;
+    const fileName = includedParser
+      ? `index.${dialectKey}.global.js`
+      : 'index.global.js';
+
     return {
       build: {
         lib: {
           entry: resolve(__dirname, 'src/index.ts'),
           formats: ['iife'],
           name: 'sqlQuicktype',
-          fileName: () => 'index.global.js',
+          fileName: () => fileName,
         },
         rollupOptions: {
           external: ['commander', 'mysql2'],
-          treeshake: false,
         },
         outDir: 'dist',
         emptyOutDir: false,
         minify: true,
       },
-    }
+      plugins: includedParser ? [createDialectStubPlugin(includedParser)] : [],
+    };
   }
 
   return {
@@ -52,7 +97,7 @@ export default defineConfig(({ mode }) => {
         formats: ['es', 'cjs'],
         fileName: (format) => `index.${format === 'es' ? 'mjs' : 'js'}`,
       },
-      rollupOptions: { external, treeshake: false },
+      rollupOptions: { external },
       outDir: 'dist',
       emptyOutDir: false,
     },
@@ -75,5 +120,5 @@ export default defineConfig(({ mode }) => {
         reportsDirectory: 'coverage',
       },
     },
-  }
-})
+  };
+});
