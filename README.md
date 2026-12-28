@@ -1,6 +1,7 @@
 # sql-quicktype
 
 [![npm version](https://img.shields.io/npm/v/sql-quicktype.svg)](https://www.npmjs.com/package/sql-quicktype)
+[![npm downloads](https://img.shields.io/npm/dm/sql-quicktype.svg)](https://www.npmjs.com/package/sql-quicktype)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 将原始 SQL DDL 转换为结构化、类型化的数据库 Schema 中间表示（IR），并基于 IR 生成 TypeScript、Go、GORM、XORM 类型定义。
