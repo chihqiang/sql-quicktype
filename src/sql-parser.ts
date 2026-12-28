@@ -1,4 +1,5 @@
-import { Parser, AST } from 'node-sql-parser';
+import nodeSqlParser from 'node-sql-parser';
+import type { AST, Parser as ParserType } from 'node-sql-parser';
 import {
   ColumnSchema,
   DatabaseSchema,
@@ -16,7 +17,7 @@ import {
   DateTimeType,
   JsonType,
   EnumType,
-} from './schema';
+} from './types';
 
 /**
  * Type resolver interface
@@ -158,6 +159,14 @@ export interface ConstraintDefinition {
       column: string;
     }>;
   };
+  reference_definition?: {
+    table?: Array<{
+      table: string;
+    }>;
+    definition?: Array<{
+      column: string;
+    }>;
+  };
   table?: Array<{
     table: string;
   }>;
@@ -182,6 +191,52 @@ export interface IndexDefinition {
  * Public convenience method:
  * SQL string -> DatabaseSchema
  */
+const { Parser } = nodeSqlParser;
+
+/**
+ * Extract a column name from the different AST shapes returned by node-sql-parser
+ * (PostgreSQL wraps the identifier in an expression object)
+ */
+function extractColumnName(raw: unknown): string | undefined {
+  if (typeof raw === 'string') {
+    return raw;
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as {
+      expr?: { value?: unknown };
+      value?: unknown;
+      column?: unknown;
+    };
+    if (obj.expr && typeof obj.expr === 'object' && typeof obj.expr.value === 'string') {
+      return obj.expr.value;
+    }
+    if (typeof obj.value === 'string') {
+      return obj.value;
+    }
+    if (typeof obj.column === 'string') {
+      return obj.column;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Map user-facing dialect names to the identifiers expected by node-sql-parser
+ */
+function normalizeDialect(dialect: string): string {
+  switch (dialect.toLowerCase()) {
+    case 'postgres':
+    case 'postgresql':
+      return 'postgresql';
+    case 'sqlserver':
+    case 'mssql':
+    case 'transactsql':
+      return 'transactsql';
+    default:
+      return dialect;
+  }
+}
+
 export function parseSQL(
   sql: string,
   options: SQLParserOptions = { dialect: 'mysql' }
@@ -204,7 +259,9 @@ export function parseSQL(
      * node-sql-parser produces different AST structures
      * based on the database parameter (critical)
      */
-    const ast = parser.astify(processedSql, { database: options.dialect });
+    const ast = parser.astify(processedSql, {
+      database: normalizeDialect(options.dialect),
+    });
 
     if (!ast) {
       throw new Error('Failed to parse SQL: AST is null or undefined');
@@ -246,7 +303,7 @@ export class SQLParser {
     tinyint1AsBool: boolean;
     typeResolvers: TypeResolver[];
   };
-  private parser: Parser;
+  private parser: ParserType;
 
   constructor(options: SQLParserOptions = { dialect: 'mysql' }) {
     this.options = {
@@ -315,7 +372,9 @@ export class SQLParser {
 
     const table: TableSchema = {
       name: tableName,
-      comment: comment?.replace(/'/g, ''),
+      comment: this.options.ignoreComments
+        ? undefined
+        : comment?.replace(/'/g, ''),
       columns: [],
       primaryKeys: [],
       indexes: [],
@@ -363,7 +422,7 @@ export class SQLParser {
    * Note: Field-level primary/unique and table-level definitions will overlap
    */
   private parseColumn(def: ColumnDefinition): ColumnSchema {
-    const columnName = def.column?.column;
+    const columnName = extractColumnName(def.column?.column);
 
     if (!columnName) {
       throw new Error('Column name is required in column definition');
@@ -395,7 +454,9 @@ export class SQLParser {
        */
       default: def.default_val ? this.parseDefault(def.default_val) : undefined,
 
-      comment: def.comment?.value?.value,
+      comment: this.options.ignoreComments
+        ? undefined
+        : def.comment?.value?.value,
 
       unsigned: !!def.definition.unsigned,
       generated: !!def.definition.generated,
@@ -408,7 +469,9 @@ export class SQLParser {
   private parseTableConstraint(def: ConstraintDefinition, table: TableSchema) {
     const type = def.constraint_type?.toUpperCase();
     const columns =
-      def.definition?.map((c: { column: string }) => c.column) || [];
+      def.definition
+        ?.map((c: { column: unknown }) => extractColumnName(c.column))
+        .filter((name): name is string => !!name) || [];
 
     /**
      * Table-level primary key
@@ -453,17 +516,21 @@ export class SQLParser {
       let referencedColumns: string[] = [];
 
       // Try multiple possible AST structures
-      if ('reference' in def && def.reference) {
-        // Standard structure
-        referencedTable = def.reference.table?.[0]?.table;
+      const reference =
+        ('reference_definition' in def && def.reference_definition) ||
+        ('reference' in def && def.reference) ||
+        undefined;
+
+      if (reference) {
+        referencedTable = reference.table?.[0]?.table;
         referencedColumns =
-          def.reference.definition?.map((c: { column: string }) => c.column) ||
-          [];
+          reference.definition
+            ?.map((c: { column: unknown }) => extractColumnName(c.column))
+            .filter((name): name is string => !!name) || [];
       } else if ('table' in def && def.table) {
         // Alternative structure 1
         referencedTable = def.table?.[0]?.table;
-        referencedColumns =
-          def.definition?.map((c: { column: string }) => c.column) || [];
+        referencedColumns = columns;
       }
 
       if (referencedTable && referencedColumns.length > 0) {
@@ -490,7 +557,10 @@ export class SQLParser {
     if (this.options.parseIndexes) {
       table.indexes!.push({
         name: def.index,
-        columns: def.definition?.map((c: { column: string }) => c.column) || [],
+        columns:
+          def.definition
+            ?.map((c: { column: unknown }) => extractColumnName(c.column))
+            .filter((name): name is string => !!name) || [],
         unique: !!def.unique,
         type: def.index_type,
       });

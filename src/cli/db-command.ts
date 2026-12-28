@@ -8,7 +8,7 @@
 
 import { Command } from 'commander';
 import { generateCodeToFiles, addCommonGenerateOptions } from './output';
-import { DEFAULT_NAMESPACE, LANGUAGES_REQUIRING_NAMESPACE } from '../constants';
+import { DEFAULT_NAMESPACE, LANGUAGES_REQUIRING_NAMESPACE } from '../types';
 import mysql, { RowDataPacket } from 'mysql2/promise';
 
 export function dbCommand(program: Command) {
